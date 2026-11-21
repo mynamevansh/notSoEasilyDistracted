@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   WebsiteManagementRepository,
   type WebsiteManagementRepositoryApi,
+  validateTargetManagementData,
 } from '../src/storage/website-management-repository.ts'
 import {
   createDefaultCategories,
   DEFAULT_CATEGORY_DEFINITIONS,
+  type Category,
+  type TargetManagementData,
+  type Website,
   type WebsiteManagementData,
 } from '../src/types/website-management.ts'
 
@@ -80,6 +84,21 @@ function validData(): WebsiteManagementData {
 
 function cloneData(): WebsiteManagementData {
   return structuredClone(validData())
+}
+
+function validTargetData(): TargetManagementData {
+  return {
+    version: 2,
+    targets: [],
+    categories: createDefaultCategories(1_700_000_000_000),
+    categoryAssignments: [],
+  }
+}
+
+interface LegacyWebsiteManagementFixture {
+  version: 1
+  websites: Array<Omit<Website, 'isEnabled'> & { isEnabled?: boolean }>
+  categories: Category[]
 }
 
 describe('WebsiteManagementRepository', () => {
@@ -170,6 +189,390 @@ describe('WebsiteManagementRepository', () => {
     })
   })
 
+  describe('validateTargetManagementData', () => {
+    it('accepts valid empty v2 data', () => {
+      const input = validTargetData()
+      expect(validateTargetManagementData(input)).toEqual(input)
+    })
+
+    it('accepts valid targets and category assignments', () => {
+      const input = {
+        ...validTargetData(),
+        targets: [{
+          id: 'target-a',
+          name: 'example.com',
+          scope: 'registrable-domain' as const,
+          domains: ['example.com'],
+          isEnabled: true,
+          source: 'manual' as const,
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_001,
+        }],
+        categoryAssignments: [{
+          targetId: 'target-a',
+          categoryId: 'default-gaming',
+        }],
+      }
+
+      expect(validateTargetManagementData(input)).toEqual(input)
+    })
+
+    it('accepts multiple targets and null category assignments', () => {
+      const input = {
+        ...validTargetData(),
+        targets: [
+          {
+          id: 'target-a',
+          name: 'a.example',
+          scope: 'registrable-domain' as const,
+          domains: ['a.example'],
+          isEnabled: true,
+          source: 'manual' as const,
+          createdAt: 1,
+          updatedAt: 1,
+          },
+          {
+          id: 'target-b',
+          name: 'b.example',
+          scope: 'registrable-domain' as const,
+          domains: ['b.example'],
+          isEnabled: false,
+          source: 'manual' as const,
+          createdAt: 1,
+          updatedAt: 2,
+          },
+        ],
+        categoryAssignments: [
+          { targetId: 'target-a', categoryId: null },
+          { targetId: 'target-b', categoryId: 'default-shopping' },
+        ],
+      }
+
+      expect(validateTargetManagementData(input)).toEqual(input)
+    })
+
+    it('rejects unsupported schema versions and missing arrays', () => {
+      for (const input of [
+        { ...validTargetData(), version: 1 },
+        { version: 2, targets: [], categories: [] },
+        { version: 2, targets: [], categoryAssignments: [] },
+        { version: 2, categories: [], categoryAssignments: [] },
+      ]) {
+        expect(() => validateTargetManagementData(input)).toThrowError(
+          expect.objectContaining({
+            code: expect.stringMatching(/invalid-storage-data|unsupported-schema-version/),
+          }),
+        )
+      }
+    })
+
+    it('rejects sparse arrays', () => {
+      expect(() => validateTargetManagementData({
+        ...validTargetData(),
+        targets: new Array(1),
+      })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+      expect(() => validateTargetManagementData({
+        ...validTargetData(),
+        categories: new Array(1),
+      })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+      expect(() => validateTargetManagementData({
+        ...validTargetData(),
+        categoryAssignments: new Array(1),
+      })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+    })
+
+    it('rejects invalid BlockingTarget values and duplicate target IDs', () => {
+      const invalid = {
+        ...validTargetData(),
+        targets: [{
+          id: 'target-a',
+          name: '',
+          scope: 'registrable-domain' as const,
+          domains: ['example.com'],
+          isEnabled: true,
+          source: 'manual' as const,
+          createdAt: 1,
+          updatedAt: 1,
+        }],
+        categoryAssignments: [],
+      }
+      expect(() => validateTargetManagementData(invalid))
+        .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+
+      const target = {
+        id: 'target-a',
+        name: 'example.com',
+        scope: 'registrable-domain' as const,
+        domains: ['example.com'] as const,
+        isEnabled: true,
+        source: 'manual' as const,
+        createdAt: 1,
+        updatedAt: 1,
+      }
+      const duplicate = {
+        ...validTargetData(),
+        targets: [target, { ...target }],
+        categoryAssignments: [
+          { targetId: 'target-a', categoryId: null },
+        ],
+      }
+      expect(() => validateTargetManagementData(duplicate))
+        .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+    })
+
+    it('rejects invalid categories and duplicate category IDs or names', () => {
+      const invalidCategory = {
+        ...validTargetData(),
+        categories: [{
+          id: '',
+          name: 'Invalid',
+          isDefault: false,
+          createdAt: 1,
+          updatedAt: 1,
+        }],
+      }
+      expect(() => validateTargetManagementData(invalidCategory))
+        .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+
+      const baseCategories = validTargetData().categories
+      const duplicateId = {
+        ...validTargetData(),
+        categories: [
+          baseCategories[0],
+          { ...baseCategories[0], name: 'Duplicate ID' },
+        ],
+      }
+      expect(() => validateTargetManagementData(duplicateId))
+        .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+
+      const duplicateName = {
+        ...validTargetData(),
+        categories: [
+          baseCategories[0],
+          { ...baseCategories[1], name: baseCategories[0].name.toUpperCase() },
+        ],
+      }
+      expect(() => validateTargetManagementData(duplicateName))
+        .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+    })
+
+    it('rejects invalid default category definitions', () => {
+      const categories = structuredClone(validTargetData().categories)
+      const input = {
+        ...validTargetData(),
+        categories: [
+          { ...categories[0], name: 'Modified' },
+          ...categories.slice(1),
+        ],
+      }
+      expect(() => validateTargetManagementData(input))
+        .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+    })
+
+    it('rejects category timestamps containing NaN or infinity', () => {
+      for (const timestamp of [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
+        const categories = structuredClone(validTargetData().categories)
+        const input = {
+          ...validTargetData(),
+          categories: [
+            { ...categories[0], createdAt: timestamp },
+            ...categories.slice(1),
+          ],
+        }
+        expect(() => validateTargetManagementData(input))
+          .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+
+        const updatedInput = {
+          ...validTargetData(),
+          categories: [
+            { ...categories[0], updatedAt: timestamp },
+            ...categories.slice(1),
+          ],
+        }
+        expect(() => validateTargetManagementData(updatedInput))
+          .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+      }
+    })
+
+    it('rejects custom categories marked as default', () => {
+      const input = {
+        ...validTargetData(),
+        categories: [
+          ...validTargetData().categories,
+          {
+            id: 'custom-default',
+            name: 'Custom',
+            isDefault: true,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      }
+      expect(() => validateTargetManagementData(input))
+        .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+    })
+
+    it('rejects missing, duplicate, unknown-target, and unknown-category assignments', () => {
+      const target = {
+        id: 'target-a',
+        name: 'example.com',
+        scope: 'registrable-domain' as const,
+        domains: ['example.com'] as const,
+        isEnabled: true,
+        source: 'manual' as const,
+        createdAt: 1,
+        updatedAt: 1,
+      }
+      const base = {
+        ...validTargetData(),
+        targets: [target],
+      }
+
+      expect(() => validateTargetManagementData({
+        ...base,
+        categoryAssignments: [],
+      })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+
+      expect(() => validateTargetManagementData({
+        ...base,
+        categoryAssignments: [
+          { targetId: 'target-a', categoryId: null },
+          { targetId: 'target-a', categoryId: null },
+        ],
+      })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+
+      expect(() => validateTargetManagementData({
+        ...base,
+        categoryAssignments: [
+          { targetId: 'unknown', categoryId: null },
+        ],
+      })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+
+      expect(() => validateTargetManagementData({
+        ...base,
+        categoryAssignments: [
+          { targetId: 'target-a', categoryId: 'missing-category' },
+        ],
+      })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+    })
+
+    it('rejects malformed and extra assignment fields', () => {
+      const base = {
+        ...validTargetData(),
+        targets: [{
+          id: 'target-a',
+          name: 'example.com',
+          scope: 'registrable-domain' as const,
+          domains: ['example.com'],
+          isEnabled: true,
+          source: 'manual' as const,
+          createdAt: 1,
+          updatedAt: 1,
+        }],
+      }
+      for (const assignment of [
+        null,
+        {},
+        { targetId: 'target-a' },
+        { categoryId: null },
+        { targetId: 'target-a', categoryId: null, extra: true },
+      ]) {
+        expect(() => validateTargetManagementData({
+          ...base,
+          categoryAssignments: [assignment],
+        })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+      }
+    })
+
+    it('rejects invalid targetId assignment identifiers', () => {
+      const base = {
+        ...validTargetData(),
+        targets: [{
+          id: 'target-a',
+          name: 'example.com',
+          scope: 'registrable-domain' as const,
+          domains: ['example.com'],
+          isEnabled: true,
+          source: 'manual' as const,
+          createdAt: 1,
+          updatedAt: 1,
+        }],
+      }
+      for (const targetId of [123, '', '   ']) {
+        expect(() => validateTargetManagementData({
+          ...base,
+          categoryAssignments: [{ targetId, categoryId: null }],
+        })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+      }
+    })
+
+    it('rejects invalid categoryId assignment identifiers', () => {
+      const base = {
+        ...validTargetData(),
+        targets: [{
+          id: 'target-a',
+          name: 'example.com',
+          scope: 'registrable-domain' as const,
+          domains: ['example.com'],
+          isEnabled: true,
+          source: 'manual' as const,
+          createdAt: 1,
+          updatedAt: 1,
+        }],
+        categoryAssignments: [],
+      }
+      for (const categoryId of [123, '', '   ']) {
+        expect(() => validateTargetManagementData({
+          ...base,
+          categoryAssignments: [{ targetId: 'target-a', categoryId }],
+        })).toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+      }
+    })
+
+    it('does not mutate input', () => {
+      const input = {
+        ...validTargetData(),
+        targets: [{
+          id: 'target-a',
+          name: 'example.com',
+          scope: 'registrable-domain' as const,
+          domains: ['example.com'],
+          isEnabled: true,
+          source: 'manual' as const,
+          createdAt: 1,
+          updatedAt: 1,
+        }],
+        categoryAssignments: [{
+          targetId: 'target-a',
+          categoryId: null,
+        }],
+      }
+      const before = structuredClone(input)
+
+      const output = validateTargetManagementData(input)
+
+      expect(input).toEqual(before)
+      expect(output).not.toBe(input)
+      expect(output.targets).not.toBe(input.targets)
+      expect(output.targets[0]).not.toBe(input.targets[0])
+      expect(output.categories).not.toBe(input.categories)
+      expect(output.categories[0]).not.toBe(input.categories[0])
+      expect(output.categoryAssignments).not.toBe(input.categoryAssignments)
+      expect(output.categoryAssignments[0]).not.toBe(input.categoryAssignments[0])
+
+      Reflect.set(output.targets[0].domains, 0, 'changed.example')
+      Reflect.set(output.targets[0], 'name', 'changed')
+      Reflect.set(output.categories[0], 'name', 'Changed')
+      Reflect.set(output.categoryAssignments[0], 'categoryId', 'changed-category')
+
+      expect(input).toEqual(before)
+    })
+  })
+
   it('preserves valid existing data', async () => {
     const data = validData()
     storage.setStoredValue(data)
@@ -180,9 +583,7 @@ describe('WebsiteManagementRepository', () => {
 
   it('migrates legacy websites to enabled and persists the migration', async () => {
     const data = validData()
-    const legacyData = structuredClone(data) as {
-      websites: Array<Record<string, unknown>>
-    }
+    const legacyData = structuredClone(data) as unknown as LegacyWebsiteManagementFixture
     delete legacyData.websites[0].isEnabled
     storage.setStoredValue(legacyData)
 
@@ -195,9 +596,7 @@ describe('WebsiteManagementRepository', () => {
 
   it('serializes initialize and getData during legacy migration', async () => {
     const data = validData()
-    const legacyData = structuredClone(data) as {
-      websites: Array<Record<string, unknown>>
-    }
+    const legacyData = structuredClone(data) as unknown as LegacyWebsiteManagementFixture
     delete legacyData.websites[0].isEnabled
     storage.setStoredValue(legacyData)
     storage.blockNextGet()
@@ -216,9 +615,7 @@ describe('WebsiteManagementRepository', () => {
 
   it('does not let migration overwrite a newer save', async () => {
     const data = validData()
-    const legacyRecord = structuredClone(data) as {
-      websites: Array<Record<string, unknown>>
-    }
+    const legacyRecord = structuredClone(data) as unknown as LegacyWebsiteManagementFixture
     delete legacyRecord.websites[0].isEnabled
     storage.setStoredValue(legacyRecord)
     storage.blockNextGet()
@@ -239,9 +636,8 @@ describe('WebsiteManagementRepository', () => {
 
   it('serializes multiple concurrent migration callers', async () => {
     const data = validData()
-    const legacyData = structuredClone(data) as {
-      websites: Array<Record<string, unknown>>
-    }
+    const legacyData =
+      structuredClone(data) as unknown as LegacyWebsiteManagementFixture
     delete legacyData.websites[0].isEnabled
     storage.setStoredValue(legacyData)
 

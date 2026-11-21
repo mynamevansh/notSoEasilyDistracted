@@ -413,16 +413,43 @@ export function validateTargetManagementData(
   }
 }
 
+export type WebsiteStorageData =
+  | WebsiteManagementData
+  | TargetManagementData
+
+export function validateWebsiteStorageData(
+  value: unknown,
+): WebsiteStorageData {
+  if (!isRecord(value)) {
+    throw repositoryError(
+      'invalid-storage-data',
+      'Website storage data must be an object.',
+    )
+  }
+
+  if (value.version === 1) {
+    return validateWebsiteManagementData(value)
+  }
+  if (value.version === 2) {
+    return validateTargetManagementData(value)
+  }
+
+  throw repositoryError(
+    'unsupported-schema-version',
+    `Website storage schema version ${String(value.version)} is not supported.`,
+  )
+}
+
 export interface WebsiteManagementRepositoryApi {
-  initialize(): Promise<WebsiteManagementData>
-  getData(): Promise<WebsiteManagementData>
-  saveData(data: WebsiteManagementData): Promise<void>
+  initialize(): Promise<WebsiteStorageData>
+  getData(): Promise<WebsiteStorageData>
+  saveData(data: WebsiteStorageData): Promise<void>
 }
 
 export class WebsiteManagementRepository
   implements WebsiteManagementRepositoryApi
 {
-  private initializationPromise: Promise<WebsiteManagementData> | undefined
+  private initializationPromise: Promise<WebsiteStorageData> | undefined
 
   // This queue serializes repository operations on this instance only, not separate instances.
   private operationQueue: Promise<void> = Promise.resolve()
@@ -465,7 +492,7 @@ export class WebsiteManagementRepository
   }
 
   // This lock coordinates calls on this instance only, not separate contexts or instances.
-  initialize(): Promise<WebsiteManagementData> {
+  initialize(): Promise<WebsiteStorageData> {
     if (this.initializationPromise) {
       return this.initializationPromise
     }
@@ -489,11 +516,11 @@ export class WebsiteManagementRepository
     return initializationPromise
   }
 
-  private async initializeOnce(): Promise<WebsiteManagementData> {
+  private async initializeOnce(): Promise<WebsiteStorageData> {
     const storedValue = await this.readStoredValue()
     if (storedValue !== undefined) {
-      const data = validateWebsiteManagementData(storedValue)
-      if (hasLegacyWebsiteRecords(storedValue)) {
+      const data = validateWebsiteStorageData(storedValue)
+      if (data.version === 1 && hasLegacyWebsiteRecords(storedValue)) {
         await this.saveDataInternal(data)
       }
       return data
@@ -508,7 +535,7 @@ export class WebsiteManagementRepository
     return initialData
   }
 
-  async getData(): Promise<WebsiteManagementData> {
+  async getData(): Promise<WebsiteStorageData> {
     return this.enqueueOperation(async () => {
       const storedValue = await this.readStoredValue()
       if (storedValue === undefined) {
@@ -518,20 +545,20 @@ export class WebsiteManagementRepository
         )
       }
 
-      const data = validateWebsiteManagementData(storedValue)
-      if (hasLegacyWebsiteRecords(storedValue)) {
+      const data = validateWebsiteStorageData(storedValue)
+      if (data.version === 1 && hasLegacyWebsiteRecords(storedValue)) {
         await this.saveDataInternal(data)
       }
       return data
     })
   }
 
-  async saveData(data: WebsiteManagementData): Promise<void> {
+  async saveData(data: WebsiteStorageData): Promise<void> {
     return this.enqueueOperation(() => this.saveDataInternal(data))
   }
 
-  private async saveDataInternal(data: WebsiteManagementData): Promise<void> {
-    const validatedData = validateWebsiteManagementData(data)
+  private async saveDataInternal(data: WebsiteStorageData): Promise<void> {
+    const validatedData = validateWebsiteStorageData(data)
     const storage = this.getStorageArea()
     try {
       await storage.set({

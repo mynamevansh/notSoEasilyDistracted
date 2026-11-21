@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   WebsiteManagementRepository,
   type WebsiteManagementRepositoryApi,
+  type WebsiteStorageData,
   validateTargetManagementData,
 } from '../src/storage/website-management-repository.ts'
 import {
@@ -101,6 +102,15 @@ interface LegacyWebsiteManagementFixture {
   categories: Category[]
 }
 
+function requireV1Data(
+  data: WebsiteStorageData,
+): WebsiteManagementData {
+  if (data.version !== 1) {
+    throw new Error('Expected V1 website-management storage data.')
+  }
+  return data
+}
+
 describe('WebsiteManagementRepository', () => {
   let storage: ReturnType<typeof createStorageMock>
   let repository: WebsiteManagementRepositoryApi
@@ -116,7 +126,7 @@ describe('WebsiteManagementRepository', () => {
   })
 
   it('initializes empty storage with six defaults and no websites', async () => {
-    const data = await repository.initialize()
+    const data = requireV1Data(await repository.initialize())
 
     expect(data.version).toBe(1)
     expect(data.websites).toEqual([])
@@ -132,13 +142,16 @@ describe('WebsiteManagementRepository', () => {
     expect(firstCall).toBe(secondCall)
 
     const [first, second] = await Promise.all([firstCall, secondCall])
+    const firstV1 = requireV1Data(first)
+    const secondV1 = requireV1Data(second)
     expect(second).toEqual(first)
-    expect(first.categories).toHaveLength(6)
+    expect(firstV1.categories).toHaveLength(6)
+    expect(secondV1.categories).toHaveLength(6)
     expect(storage.set).toHaveBeenCalledOnce()
   })
 
   it('does not duplicate or reset data on repeated initialization', async () => {
-    const first = await repository.initialize()
+    const first = requireV1Data(await repository.initialize())
     const updated: WebsiteManagementData = {
       ...first,
       websites: [
@@ -155,7 +168,7 @@ describe('WebsiteManagementRepository', () => {
     }
     await repository.saveData(updated)
 
-    const second = await repository.initialize()
+    const second = requireV1Data(await repository.initialize())
 
     expect(second).toEqual(updated)
     expect(second).not.toBe(first)
@@ -164,7 +177,7 @@ describe('WebsiteManagementRepository', () => {
   })
 
   it('does not recreate defaults after successful initialization', async () => {
-    const first = await repository.initialize()
+    const first = requireV1Data(await repository.initialize())
     const updated: WebsiteManagementData = {
       ...first,
       websites: [
@@ -573,6 +586,50 @@ describe('WebsiteManagementRepository', () => {
     })
   })
 
+  it('recognizes and preserves valid v2 storage', async () => {
+    const data = validTargetData()
+    storage.setStoredValue(data)
+
+    await expect(repository.initialize()).resolves.toEqual(data)
+    await expect(repository.getData()).resolves.toEqual(data)
+    expect(storage.set).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid v2 storage', async () => {
+    const data = {
+      ...validTargetData(),
+      targets: [{
+        id: 'target-a',
+        name: '',
+        scope: 'registrable-domain',
+        domains: ['example.com'],
+        isEnabled: true,
+        source: 'manual',
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+      categoryAssignments: [],
+    }
+    storage.setStoredValue(data)
+
+    await expect(repository.initialize()).rejects.toMatchObject({
+      code: 'invalid-storage-data',
+    })
+  })
+
+  it('rejects unsupported storage schema versions', async () => {
+    storage.setStoredValue({
+      version: 3,
+      targets: [],
+      categories: [],
+      categoryAssignments: [],
+    })
+
+    await expect(repository.initialize()).rejects.toMatchObject({
+      code: 'unsupported-schema-version',
+    })
+  })
+
   it('preserves valid existing data', async () => {
     const data = validData()
     storage.setStoredValue(data)
@@ -754,7 +811,7 @@ describe('WebsiteManagementRepository', () => {
   })
 
   it.each([
-    ['unsupported schema version', (data: WebsiteManagementData) => ({ ...data, version: 2 }), 'unsupported-schema-version'],
+    ['unsupported schema version', (data: WebsiteManagementData) => ({ ...data, version: 3 }), 'unsupported-schema-version'],
     ['missing websites array', (data: WebsiteManagementData) => ({ ...data, websites: undefined }), 'invalid-storage-data'],
     ['missing categories array', (data: WebsiteManagementData) => ({ ...data, categories: undefined }), 'invalid-storage-data'],
     ['invalid website record', (data: WebsiteManagementData) => ({ ...data, websites: [{ ...data.websites[0], domain: '' }] }), 'invalid-storage-data'],
@@ -813,7 +870,7 @@ describe('WebsiteManagementRepository', () => {
     })
 
     storage.setWriteError(undefined)
-    const data = await repository.initialize()
+    const data = requireV1Data(await repository.initialize())
 
     expect(data.websites).toEqual([])
     expect(data.categories).toHaveLength(6)

@@ -5,9 +5,22 @@ import {
 } from '../src/services/website-service.ts'
 import {
   createDefaultCategories,
+  type TargetManagementData,
   type WebsiteManagementData,
 } from '../src/types/website-management.ts'
-import type { WebsiteManagementRepositoryApi } from '../src/storage/website-management-repository.ts'
+import type {
+  WebsiteManagementRepositoryApi,
+  WebsiteStorageData,
+} from '../src/storage/website-management-repository.ts'
+
+function requireV1Data(
+  data: WebsiteStorageData,
+): WebsiteManagementData {
+  if (data.version !== 1) {
+    throw new Error('Expected V1 website-management storage data.')
+  }
+  return data
+}
 
 function createRepository(
   initialData?: WebsiteManagementData,
@@ -27,7 +40,7 @@ function createRepository(
     initialize: vi.fn(async () => structuredClone(storedData)),
     getData: vi.fn(async () => structuredClone(storedData)),
     saveData: vi.fn(async (data) => {
-      storedData = structuredClone(data)
+      storedData = structuredClone(requireV1Data(data))
     }),
   }
 
@@ -78,6 +91,25 @@ function createDelayedSaveService() {
 }
 
 describe('WebsiteService', () => {
+  it('rejects v2 target storage instead of treating it as v1 websites', async () => {
+    const targetData: TargetManagementData = {
+      version: 2,
+      targets: [],
+      categories: createDefaultCategories(1_700_000_000_000),
+      categoryAssignments: [],
+    }
+    const repository: WebsiteManagementRepositoryApi = {
+      initialize: vi.fn(async () => targetData),
+      getData: vi.fn(async () => targetData),
+      saveData: vi.fn(async () => undefined),
+    }
+    const service = new WebsiteService(repository)
+
+    await expect(service.getWebsites()).rejects.toMatchObject({
+      code: 'invalid-storage-data',
+    })
+  })
+
   it.each([
     ['a bare domain', 'youtube.com', 'youtube.com', 'youtube.com'],
     ['an HTTP URL', 'https://www.example.com/path', 'example.com', 'www.example.com'],

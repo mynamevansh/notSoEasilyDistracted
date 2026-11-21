@@ -75,6 +75,12 @@ export interface TargetManagementData {
   readonly version: 2
   readonly targets: readonly BlockingTarget[]
   readonly categories: readonly Category[]
+  readonly categoryAssignments: readonly TargetCategoryAssignment[]
+}
+
+export interface TargetCategoryAssignment {
+  readonly targetId: string
+  readonly categoryId: string | null
 }
 
 export const WEBSITE_MANAGEMENT_ERROR_CODES = [

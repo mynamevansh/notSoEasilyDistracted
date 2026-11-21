@@ -1,3 +1,5 @@
+import type { BlockingTarget } from './blocking-target.ts'
+
 export interface Website {
   id: string
   domain: string
@@ -67,6 +69,12 @@ export interface WebsiteManagementData {
   version: 1
   websites: Website[]
   categories: Category[]
+}
+
+export interface TargetManagementData {
+  readonly version: 2
+  readonly targets: readonly BlockingTarget[]
+  readonly categories: readonly Category[]
 }
 
 export const WEBSITE_MANAGEMENT_ERROR_CODES = [

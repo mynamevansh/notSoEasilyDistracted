@@ -14,6 +14,24 @@ import {
   type WebsiteManagementData,
 } from '../src/types/website-management.ts'
 
+const migrationMock = vi.hoisted(() => ({
+  convert: vi.fn(),
+}))
+
+vi.mock('../src/migrations/website-management-migration.ts', async () => {
+  const actual =
+    await vi.importActual<typeof import('../src/migrations/website-management-migration.ts')>(
+      '../src/migrations/website-management-migration.ts',
+    )
+  migrationMock.convert.mockImplementation(
+    actual.convertWebsiteManagementDataToTargetManagementData,
+  )
+  return {
+    convertWebsiteManagementDataToTargetManagementData:
+      migrationMock.convert,
+  }
+})
+
 const STORAGE_KEY = 'websiteManagement'
 
 function createStorageMock() {
@@ -96,6 +114,27 @@ function validTargetData(): TargetManagementData {
   }
 }
 
+function expectedV2Data(data: WebsiteManagementData): TargetManagementData {
+  return {
+    version: 2,
+    targets: data.websites.map((website) => ({
+      id: website.id,
+      name: website.domain,
+      scope: 'registrable-domain',
+      domains: [website.domain],
+      isEnabled: website.isEnabled,
+      source: 'manual',
+      createdAt: website.createdAt,
+      updatedAt: website.updatedAt,
+    })),
+    categories: data.categories.map((category) => ({ ...category })),
+    categoryAssignments: data.websites.map((website) => ({
+      targetId: website.id,
+      categoryId: website.categoryId,
+    })),
+  }
+}
+
 interface LegacyWebsiteManagementFixture {
   version: 1
   websites: Array<Omit<Website, 'isEnabled'> & { isEnabled?: boolean }>
@@ -111,6 +150,15 @@ function requireV1Data(
   return data
 }
 
+function requireV2Data(
+  data: WebsiteStorageData,
+): TargetManagementData {
+  if (data.version !== 2) {
+    throw new Error('Expected V2 target-management storage data.')
+  }
+  return data
+}
+
 describe('WebsiteManagementRepository', () => {
   let storage: ReturnType<typeof createStorageMock>
   let repository: WebsiteManagementRepositoryApi
@@ -119,6 +167,7 @@ describe('WebsiteManagementRepository', () => {
     storage = createStorageMock()
     vi.stubGlobal('chrome', { storage: { local: storage } })
     repository = new WebsiteManagementRepository()
+    migrationMock.convert.mockClear()
   })
 
   afterEach(() => {
@@ -168,12 +217,11 @@ describe('WebsiteManagementRepository', () => {
     }
     await repository.saveData(updated)
 
-    const second = requireV1Data(await repository.initialize())
+    const second = requireV2Data(await repository.initialize())
 
-    expect(second).toEqual(updated)
-    expect(second).not.toBe(first)
+    expect(second).toEqual(expectedV2Data(updated))
     expect(second.categories).toHaveLength(6)
-    expect(storage.set).toHaveBeenCalledTimes(2)
+    expect(storage.set).toHaveBeenCalledTimes(3)
   })
 
   it('does not recreate defaults after successful initialization', async () => {
@@ -196,9 +244,9 @@ describe('WebsiteManagementRepository', () => {
 
     await repository.initialize()
 
-    expect(storage.set).toHaveBeenCalledTimes(2)
+    expect(storage.set).toHaveBeenCalledTimes(3)
     expect(storage.set).toHaveBeenLastCalledWith({
-      [STORAGE_KEY]: updated,
+      [STORAGE_KEY]: expectedV2Data(updated),
     })
   })
 
@@ -630,12 +678,106 @@ describe('WebsiteManagementRepository', () => {
     })
   })
 
-  it('preserves valid existing data', async () => {
+  it('migrates valid existing v1 data to v2', async () => {
     const data = validData()
     storage.setStoredValue(data)
 
-    await expect(repository.initialize()).resolves.toEqual(data)
+    await expect(repository.initialize()).resolves.toEqual(expectedV2Data(data))
+    expect(storage.set).toHaveBeenCalledWith({
+      [STORAGE_KEY]: expectedV2Data(data),
+    })
+  })
+
+  it('migrates empty v1 data to empty v2 data', async () => {
+    const data: WebsiteManagementData = {
+      version: 1,
+      websites: [],
+      categories: createDefaultCategories(1_700_000_000_000),
+    }
+    storage.setStoredValue(data)
+
+    await expect(repository.initialize()).resolves.toEqual({
+      version: 2,
+      targets: [],
+      categories: data.categories,
+      categoryAssignments: [],
+    })
+    expect(storage.set).toHaveBeenCalledOnce()
+  })
+
+  it('rejects invalid v1 data without storage writes', async () => {
+    const data = validData()
+    data.websites[0].domain = ''
+    storage.setStoredValue(data)
+
+    await expect(repository.initialize()).rejects.toMatchObject({
+      code: 'invalid-storage-data',
+    })
     expect(storage.set).not.toHaveBeenCalled()
+  })
+
+  it('rejects conversion failure without storage writes', async () => {
+    const data = validData()
+    data.websites[0].createdAt = -1
+    storage.setStoredValue(data)
+
+    await expect(repository.initialize()).rejects.toMatchObject({
+      code: 'invalid-storage-data',
+    })
+    expect(storage.set).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid converted v2 data without storage writes', async () => {
+    const data = validData()
+    storage.setStoredValue(data)
+    migrationMock.convert.mockReturnValueOnce({
+      version: 2,
+      targets: [],
+      categories: data.categories,
+      categoryAssignments: [{
+        targetId: 'unknown-target',
+        categoryId: null,
+      }],
+    })
+
+    await expect(repository.initialize()).rejects.toMatchObject({
+      code: 'invalid-storage-data',
+    })
+    expect(storage.set).not.toHaveBeenCalled()
+  })
+
+  it('preserves v1 on migration write failure and succeeds on retry', async () => {
+    const data = validData()
+    storage.setStoredValue(data)
+    storage.setWriteError(new Error('write failed'))
+
+    await expect(repository.initialize()).rejects.toMatchObject({
+      code: 'storage-write-failure',
+    })
+    await expect(repository.initialize()).rejects.toMatchObject({
+      code: 'storage-write-failure',
+    })
+
+    await expect(repository.getData()).resolves.toEqual(data)
+    storage.setWriteError(undefined)
+
+    await expect(repository.initialize()).resolves.toEqual(
+      expectedV2Data(data),
+    )
+  })
+
+  it('performs one migration write for concurrent initialization calls', async () => {
+    const data = validData()
+    storage.setStoredValue(data)
+
+    const [first, second] = await Promise.all([
+      repository.initialize(),
+      repository.initialize(),
+    ])
+
+    expect(first).toEqual(expectedV2Data(data))
+    expect(second).toEqual(first)
+    expect(storage.set).toHaveBeenCalledTimes(1)
   })
 
   it('migrates legacy websites to enabled and persists the migration', async () => {
@@ -644,11 +786,24 @@ describe('WebsiteManagementRepository', () => {
     delete legacyData.websites[0].isEnabled
     storage.setStoredValue(legacyData)
 
-    await expect(repository.initialize()).resolves.toEqual(data)
-    expect(storage.set).toHaveBeenCalledWith({ [STORAGE_KEY]: data })
+    const legacyV1 = {
+      ...data,
+      websites: data.websites.map((website, index) =>
+        index === 0 ? { ...website, isEnabled: true } : website,
+      ),
+    }
+    await expect(repository.initialize()).resolves.toEqual(
+      expectedV2Data(legacyV1),
+    )
+    expect(storage.set).toHaveBeenCalledWith({
+      [STORAGE_KEY]: expectedV2Data(legacyV1),
+    })
 
-    await expect(repository.initialize()).resolves.toEqual(data)
+    await expect(repository.initialize()).resolves.toEqual(
+      expectedV2Data(legacyV1),
+    )
     expect(storage.set).toHaveBeenCalledOnce()
+    expect(migrationMock.convert).toHaveBeenCalledTimes(1)
   })
 
   it('serializes initialize and getData during legacy migration', async () => {
@@ -665,8 +820,10 @@ describe('WebsiteManagementRepository', () => {
     expect(storage.get).toHaveBeenCalledOnce()
     storage.releaseGet()
 
-    await expect(initializePromise).resolves.toEqual(data)
-    await expect(getDataPromise).resolves.toEqual(data)
+    await expect(initializePromise).resolves.toEqual(
+      expectedV2Data(data),
+    )
+    await expect(getDataPromise).resolves.toEqual(expectedV2Data(data))
     expect(storage.set).toHaveBeenCalledOnce()
   })
 

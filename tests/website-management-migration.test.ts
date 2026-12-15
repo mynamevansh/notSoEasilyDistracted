@@ -155,25 +155,6 @@ describe('convertWebsiteManagementDataToTargetManagementData', () => {
     expect(input).toEqual(before)
   })
 
-  it('defaults a legacy website missing isEnabled to enabled', () => {
-    const input = createData()
-    const legacyInput = {
-      ...input,
-      websites: [{
-        id: 'legacy-1',
-        domain: 'example.com',
-        hostname: 'example.com',
-        categoryId: null,
-        createdAt: 1,
-        updatedAt: 1,
-      }],
-    }
-
-    const output = convertWebsiteManagementDataToTargetManagementData(legacyInput)
-
-    expect(output.targets[0].isEnabled).toBe(true)
-  })
-
   it('rejects invalid IDs and domains', () => {
     for (const website of [
       {
@@ -223,52 +204,4 @@ describe('convertWebsiteManagementDataToTargetManagementData', () => {
     }
   })
 
-  it('rejects invalid category references', () => {
-    expect(() => convertWebsiteManagementDataToTargetManagementData(
-      createData({
-        websites: [{
-          id: 'website-1',
-          domain: 'example.com',
-          hostname: 'example.com',
-          categoryId: 'missing-category',
-          isEnabled: true,
-          createdAt: 1,
-          updatedAt: 1,
-        }],
-      }),
-    )).toThrow()
-  })
-
-  it('rejects duplicate websites and malformed legacy records', () => {
-    const duplicate = createData({
-      websites: [
-        {
-          id: 'website-1',
-          domain: 'example.com',
-          hostname: 'example.com',
-          categoryId: null,
-          isEnabled: true,
-          createdAt: 1,
-          updatedAt: 1,
-        },
-        {
-          id: 'website-2',
-          domain: 'example.com',
-          hostname: 'example.com',
-          categoryId: null,
-          isEnabled: true,
-          createdAt: 1,
-          updatedAt: 1,
-        },
-      ],
-    })
-
-    expect(() => convertWebsiteManagementDataToTargetManagementData(duplicate))
-      .toThrow()
-
-    expect(() => convertWebsiteManagementDataToTargetManagementData({
-      ...createData(),
-      websites: [null],
-    })).toThrow()
-  })
 })

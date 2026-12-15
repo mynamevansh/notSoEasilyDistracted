@@ -12,9 +12,50 @@ export interface DnrRuleIdAssignment {
   readonly ruleId: number
 }
 
+export const DNR_RULE_ROLES = [
+  'main-frame-redirect',
+  'other-resource-block',
+] as const
+
+export type DnrRuleRole = typeof DNR_RULE_ROLES[number]
+
+export interface DnrRuleRoleAssignment extends DnrRuleIdAssignment {
+  readonly role: DnrRuleRole
+}
+
+export function areDnrAssignmentsEqual(
+  left: readonly DnrRuleRoleAssignment[],
+  right: readonly DnrRuleRoleAssignment[],
+): boolean {
+  if (left.length !== right.length) return false
+  const canonicalize = (assignments: readonly DnrRuleRoleAssignment[]) =>
+    assignments
+      .map(({ targetId, role, ruleId }) => JSON.stringify([targetId, role, ruleId]))
+      .sort()
+  const leftCanonical = canonicalize(left)
+  const rightCanonical = canonicalize(right)
+  return leftCanonical.every((assignment, index) => assignment === rightCanonical[index])
+}
+
+export function areRuleIdSetsEqual(
+  left: readonly number[],
+  right: readonly number[],
+): boolean {
+  if (left.length !== right.length) return false
+  const leftSorted = [...left].sort((a, b) => a - b)
+  const rightSorted = [...right].sort((a, b) => a - b)
+  return leftSorted.every((ruleId, index) => ruleId === rightSorted[index])
+}
+
 export interface DnrRuleIdAllocationInput {
   readonly targetIds: readonly string[]
   readonly existingAssignments?: readonly DnrRuleIdAssignment[]
+  readonly reservedRuleIds?: readonly number[]
+}
+
+export interface DnrRuleRoleIdAllocationInput {
+  readonly targetIds: readonly string[]
+  readonly existingAssignments?: readonly DnrRuleRoleAssignment[]
   readonly reservedRuleIds?: readonly number[]
 }
 
@@ -287,4 +328,119 @@ export function allocateDnrRuleIds(
           ? 1
           : 0
     )
+}
+
+function roleAllocationKey(targetId: string, role: DnrRuleRole): string {
+  return JSON.stringify([targetId, role])
+}
+
+export function allocateDnrRuleRoleIds(
+  input: DnrRuleRoleIdAllocationInput,
+): readonly DnrRuleRoleAssignment[] {
+  if (!input || typeof input !== 'object' || !Array.isArray(input.targetIds)) {
+    throw allocationError(
+      'invalid-input',
+      'The role allocation input must contain a targetIds array.',
+    )
+  }
+
+  const targetIds = validateTargetIds(input.targetIds)
+  const roleKeys = new Map<string, { targetId: string; role: DnrRuleRole }>()
+  for (const targetId of targetIds) {
+    for (const role of DNR_RULE_ROLES) {
+      roleKeys.set(roleAllocationKey(targetId, role), { targetId, role })
+    }
+  }
+
+  const existingAssignments = input.existingAssignments === undefined
+    ? []
+    : input.existingAssignments
+  if (!Array.isArray(existingAssignments)) {
+    throw allocationError(
+      'invalid-existing-assignment',
+      'existingAssignments must be an array.',
+    )
+  }
+
+  const existingRuleIds = new Set<number>()
+  const roleAssignmentKeys = new Set<string>()
+  const allocatorAssignments: DnrRuleIdAssignment[] = []
+  for (const assignment of existingAssignments) {
+    if (
+      !assignment ||
+      typeof assignment !== 'object' ||
+      !isNonEmptyString(assignment.targetId) ||
+      !DNR_RULE_ROLES.includes(assignment.role) ||
+      !isInAllocationRange(assignment.ruleId)
+    ) {
+      throw allocationError(
+        'invalid-existing-assignment',
+        'Each role assignment must contain a valid targetId, role and ruleId.',
+      )
+    }
+    if (!targetIds.has(assignment.targetId)) {
+      throw allocationError(
+        'existing-assignment-for-removed-target',
+        `Existing assignment references removed target ID ${assignment.targetId}.`,
+      )
+    }
+
+    const key = roleAllocationKey(assignment.targetId, assignment.role)
+    if (roleAssignmentKeys.has(key)) {
+      throw allocationError(
+        'duplicate-existing-assignment',
+        `Duplicate ${assignment.role} assignment for target ${assignment.targetId}.`,
+      )
+    }
+    if (existingRuleIds.has(assignment.ruleId)) {
+      throw allocationError(
+        'rule-id-conflict',
+        `Rule ID ${assignment.ruleId} is assigned to multiple target roles.`,
+      )
+    }
+
+    roleAssignmentKeys.add(key)
+    existingRuleIds.add(assignment.ruleId)
+    allocatorAssignments.push({ targetId: key, ruleId: assignment.ruleId })
+  }
+
+  const reservedRuleIds = input.reservedRuleIds === undefined
+    ? []
+    : input.reservedRuleIds
+  if (!Array.isArray(reservedRuleIds)) {
+    throw allocationError('invalid-reserved-rule-id', 'reservedRuleIds must be an array.')
+  }
+  const reservedSet = new Set<number>()
+  for (const ruleId of reservedRuleIds) {
+    if (typeof ruleId !== 'number' || !Number.isSafeInteger(ruleId) || ruleId < 1) {
+      throw allocationError(
+        'invalid-reserved-rule-id',
+        `Reserved rule ID ${String(ruleId)} is invalid.`,
+      )
+    }
+    if (reservedSet.has(ruleId)) {
+      throw allocationError(
+        'duplicate-reserved-rule-id',
+        `Duplicate reserved rule ID: ${ruleId}.`,
+      )
+    }
+    reservedSet.add(ruleId)
+  }
+
+  const allocatorReservedRuleIds = [...reservedSet].filter(
+    (ruleId) =>
+      isInAllocationRange(ruleId) &&
+      !existingRuleIds.has(ruleId),
+  )
+  const roleTargetIds = [...roleKeys.keys()]
+  const allocated = allocateDnrRuleIds({
+    targetIds: roleTargetIds,
+    existingAssignments: allocatorAssignments,
+    reservedRuleIds: allocatorReservedRuleIds,
+  })
+
+  return allocated.map(({ targetId, ruleId }) => ({
+    ...roleKeys.get(targetId)!,
+    ruleId,
+  }))
 }

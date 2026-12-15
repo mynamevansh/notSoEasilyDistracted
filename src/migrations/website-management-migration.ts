@@ -3,8 +3,8 @@ import type {
   TargetManagementData,
   TargetCategoryAssignment,
   Website,
+  WebsiteManagementData,
 } from '../types/website-management.ts'
-import { validateWebsiteManagementData } from '../storage/website-management-repository.ts'
 
 function convertWebsite(
   website: Website,
@@ -30,15 +30,17 @@ function convertCategoryAssignment(
   }
 }
 
+/**
+ * Converts validated V1 website-management data; callers must validate the input first.
+ * The repository migration flow validates both the V1 input and converted V2 output.
+ */
 export function convertWebsiteManagementDataToTargetManagementData(
-  value: unknown,
+  value: WebsiteManagementData,
 ): TargetManagementData {
-  const validated = validateWebsiteManagementData(value)
-
   return {
     version: 2,
-    targets: validated.websites.map(convertWebsite),
-    categories: validated.categories.map((category) => ({ ...category })),
-    categoryAssignments: validated.websites.map(convertCategoryAssignment),
+    targets: value.websites.map(convertWebsite),
+    categories: value.categories.map((category) => ({ ...category })),
+    categoryAssignments: value.websites.map(convertCategoryAssignment),
   }
 }

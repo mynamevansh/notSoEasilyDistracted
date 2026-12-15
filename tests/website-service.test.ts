@@ -110,6 +110,27 @@ describe('WebsiteService', () => {
     })
   })
 
+  it('does not write V1 website data when the repository contains V2 targets', async () => {
+    const targetData: TargetManagementData = {
+      version: 2,
+      targets: [],
+      categories: createDefaultCategories(1_700_000_000_000),
+      categoryAssignments: [],
+    }
+    const saveData = vi.fn(async () => undefined)
+    const repository: WebsiteManagementRepositoryApi = {
+      initialize: vi.fn(async () => targetData),
+      getData: vi.fn(async () => targetData),
+      saveData,
+    }
+    const service = new WebsiteService(repository)
+
+    await expect(service.addWebsite({ domain: 'example.com' })).rejects.toMatchObject({
+      code: 'invalid-storage-data',
+    })
+    expect(saveData).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['a bare domain', 'youtube.com', 'youtube.com', 'youtube.com'],
     ['an HTTP URL', 'https://www.example.com/path', 'example.com', 'www.example.com'],

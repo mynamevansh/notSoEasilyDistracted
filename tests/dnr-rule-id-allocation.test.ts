@@ -4,7 +4,10 @@ import {
   DNR_RULE_ID_ALLOCATION_MIN,
   DNR_RULE_ID_ALLOCATION_SIZE,
   DnrRuleIdAllocationError,
+  areDnrAssignmentsEqual,
+  areRuleIdSetsEqual,
   allocateDnrRuleIds,
+  allocateDnrRuleRoleIds,
   hashDnrRuleTargetId,
 } from '../src/dnr/dnr-rule-id-allocation.ts'
 
@@ -24,6 +27,32 @@ function allocate(
 }
 
 describe('allocateDnrRuleIds', () => {
+  it('detects same-count target replacement and assignment changes', () => {
+    const current = [
+      { targetId: 'target-a', role: 'main-frame-redirect' as const, ruleId: 100_001 },
+      { targetId: 'target-a', role: 'other-resource-block' as const, ruleId: 100_002 },
+      { targetId: 'target-b', role: 'main-frame-redirect' as const, ruleId: 100_003 },
+      { targetId: 'target-b', role: 'other-resource-block' as const, ruleId: 100_004 },
+    ]
+    const replacement = [
+      { targetId: 'target-c', role: 'main-frame-redirect' as const, ruleId: 100_001 },
+      { targetId: 'target-c', role: 'other-resource-block' as const, ruleId: 100_002 },
+      ...current.slice(2),
+    ]
+
+    expect(replacement).toHaveLength(current.length)
+    expect(areDnrAssignmentsEqual(replacement, current)).toBe(false)
+    expect(areDnrAssignmentsEqual([...current].reverse(), current)).toBe(true)
+    expect(areDnrAssignmentsEqual(
+      current.map((assignment) => assignment.role === 'main-frame-redirect'
+        ? { ...assignment, ruleId: assignment.ruleId + 10 }
+        : assignment),
+      current,
+    )).toBe(false)
+    expect(areRuleIdSetsEqual([100_001, 100_002], [100_002, 100_001])).toBe(true)
+    expect(areRuleIdSetsEqual([100_001, 100_002], [100_001, 100_003])).toBe(false)
+  })
+
   it('uses the documented FNV-1a-style hash vectors', () => {
     expect(hashDnrRuleTargetId('a')).toBe(0xe40c292c)
     expect(hashDnrRuleTargetId('😀')).toBe(0xcb31c4b8)
@@ -437,5 +466,78 @@ describe('allocateDnrRuleIds', () => {
       expect(error).toBeInstanceOf(DnrRuleIdAllocationError)
       expect(error).toMatchObject({ code: 'duplicate-target-id' })
     }
+  })
+})
+
+describe('allocateDnrRuleRoleIds', () => {
+  it('allocates a stable pair for every target and is independent of input order', () => {
+    const first = allocateDnrRuleRoleIds({ targetIds: ['target-b', 'target-a'] })
+    const second = allocateDnrRuleRoleIds({ targetIds: ['target-a', 'target-b'] })
+
+    expect(first).toEqual(second)
+    expect(first).toHaveLength(4)
+    expect(first.map(({ targetId, role }) => `${targetId}:${role}`)).toEqual([
+      'target-a:main-frame-redirect',
+      'target-a:other-resource-block',
+      'target-b:main-frame-redirect',
+      'target-b:other-resource-block',
+    ])
+    expect(new Set(first.map(({ ruleId }) => ruleId)).size).toBe(4)
+  })
+
+  it('preserves an existing role ID and allocates only its missing companion', () => {
+    const result = allocateDnrRuleRoleIds({
+      targetIds: ['target-a'],
+      existingAssignments: [{
+        targetId: 'target-a',
+        role: 'main-frame-redirect',
+        ruleId: 150_000,
+      }],
+      reservedRuleIds: [150_000],
+    })
+
+    expect(result).toContainEqual({
+      targetId: 'target-a',
+      role: 'main-frame-redirect',
+      ruleId: 150_000,
+    })
+    expect(result).toHaveLength(2)
+    expect(result.find(({ role }) => role === 'other-resource-block')?.ruleId)
+      .not.toBe(150_000)
+  })
+
+  it('avoids collisions with role assignments and reserved IDs', () => {
+    const result = allocateDnrRuleRoleIds({
+      targetIds: ['target-a', 'target-b'],
+      existingAssignments: [{
+        targetId: 'target-a',
+        role: 'main-frame-redirect',
+        ruleId: 150_000,
+      }],
+      reservedRuleIds: [150_000, 150_001, 105],
+    })
+
+    expect(new Set(result.map(({ ruleId }) => ruleId)).size).toBe(result.length)
+    expect(result.filter(({ ruleId }) => ruleId === 150_001)).toHaveLength(0)
+    expect(result.find(({ targetId, role }) => targetId === 'target-a' && role === 'main-frame-redirect')?.ruleId)
+      .toBe(150_000)
+  })
+
+  it('rejects duplicate roles and duplicate rule IDs', () => {
+    expect(() => allocateDnrRuleRoleIds({
+      targetIds: ['target-a'],
+      existingAssignments: [
+        { targetId: 'target-a', role: 'main-frame-redirect', ruleId: 150_000 },
+        { targetId: 'target-a', role: 'main-frame-redirect', ruleId: 150_001 },
+      ],
+    })).toThrowError(expect.objectContaining({ code: 'duplicate-existing-assignment' }))
+
+    expect(() => allocateDnrRuleRoleIds({
+      targetIds: ['target-a', 'target-b'],
+      existingAssignments: [
+        { targetId: 'target-a', role: 'main-frame-redirect', ruleId: 150_000 },
+        { targetId: 'target-b', role: 'other-resource-block', ruleId: 150_000 },
+      ],
+    })).toThrowError(expect.objectContaining({ code: 'rule-id-conflict' }))
   })
 })

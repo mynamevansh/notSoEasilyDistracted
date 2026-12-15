@@ -3,6 +3,13 @@ import type {
   UpdateWebsiteInput,
 } from '../services/website-service.ts'
 import type {
+  AddTargetInput,
+  TargetManagementServiceErrorCode,
+  TargetWithCategory,
+  UpdateTargetInput,
+} from '../services/target-management-service.ts'
+import type { DnrOwnershipRegistryErrorCode } from './dnr-synchronization.ts'
+import type {
   Website,
   WebsiteManagementErrorCode,
 } from './website-management.ts'
@@ -12,6 +19,9 @@ export const WEBSITE_MANAGEMENT_MESSAGE = 'WEBSITE_MANAGEMENT' as const
 export const WEBSITE_MANAGEMENT_RESPONSE = 'WEBSITE_MANAGEMENT_RESPONSE' as const
 export const WEBSITE_MANAGEMENT_ERROR = 'WEBSITE_MANAGEMENT_ERROR' as const
 export const SET_WEBSITE_ENABLED = 'SET_WEBSITE_ENABLED' as const
+export const TARGET_MANAGEMENT_MESSAGE = 'TARGET_MANAGEMENT' as const
+export const TARGET_MANAGEMENT_RESPONSE = 'TARGET_MANAGEMENT_RESPONSE' as const
+export const TARGET_MANAGEMENT_ERROR = 'TARGET_MANAGEMENT_ERROR' as const
 
 export interface PingMessage {
   type: typeof PING_MESSAGE
@@ -59,6 +69,38 @@ export type WebsiteManagementRequest =
   | SetWebsiteEnabledRequest
 
 export type WebsiteManagementOperation = WebsiteManagementRequest['operation']
+
+export type TargetManagementRequest =
+  | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'GET_TARGETS' }
+  | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'GET_TARGET_BY_ID'; targetId: string }
+  | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'ADD_TARGET'; input: AddTargetInput }
+  | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'UPDATE_TARGET'; targetId: string; input: UpdateTargetInput }
+  | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'SET_TARGET_ENABLED'; targetId: string; isEnabled: boolean }
+  | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'REMOVE_TARGET'; targetId: string }
+  | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'ASSIGN_CATEGORY'; targetId: string; categoryId: string | null }
+
+export type TargetManagementOperation = TargetManagementRequest['operation']
+
+export type TargetManagementSuccessResponse =
+  | { ok: true; type: typeof TARGET_MANAGEMENT_RESPONSE; operation: 'GET_TARGETS'; data: TargetWithCategory[] }
+  | { ok: true; type: typeof TARGET_MANAGEMENT_RESPONSE; operation: Exclude<TargetManagementOperation, 'GET_TARGETS'>; data: TargetWithCategory }
+
+export type TargetManagementResponseErrorCode =
+  | TargetManagementServiceErrorCode
+  | DnrOwnershipRegistryErrorCode
+  | 'invalid-message'
+  | 'unsupported-message'
+  | 'internal-error'
+
+export interface TargetManagementErrorResponse {
+  ok: false
+  type: typeof TARGET_MANAGEMENT_ERROR
+  error: { code: TargetManagementResponseErrorCode; message: string }
+}
+
+export type TargetManagementResponse =
+  | TargetManagementSuccessResponse
+  | TargetManagementErrorResponse
 
 export interface GetWebsitesResponse {
   ok: true
@@ -140,7 +182,7 @@ export type WebsiteManagementResponse =
   | WebsiteManagementSuccessResponse
   | WebsiteManagementErrorResponse
 
-export type ExtensionMessage = PingMessage | WebsiteManagementRequest
+export type ExtensionMessage = PingMessage | WebsiteManagementRequest | TargetManagementRequest
 
 export interface PongResponse {
   ok: true
@@ -158,6 +200,33 @@ export type ExtensionResponse = PongResponse | ErrorResponse
 export type ExtensionMessageResponse =
   | ExtensionResponse
   | WebsiteManagementResponse
+  | TargetManagementResponse
+
+export function isTargetManagementRequest(
+  message: unknown,
+): message is TargetManagementRequest {
+  if (!isRecord(message) || message.type !== TARGET_MANAGEMENT_MESSAGE) {
+    return false
+  }
+
+  switch (message.operation) {
+    case 'GET_TARGETS':
+      return true
+    case 'GET_TARGET_BY_ID':
+    case 'REMOVE_TARGET':
+      return isNonEmptyString(message.targetId)
+    case 'ADD_TARGET':
+      return isAddTargetInput(message.input)
+    case 'UPDATE_TARGET':
+      return isNonEmptyString(message.targetId) && isUpdateTargetInput(message.input)
+    case 'SET_TARGET_ENABLED':
+      return isNonEmptyString(message.targetId) && typeof message.isEnabled === 'boolean'
+    case 'ASSIGN_CATEGORY':
+      return isNonEmptyString(message.targetId) && isNullableNonEmptyString(message.categoryId)
+    default:
+      return false
+  }
+}
 
 export function isPingMessage(message: unknown): message is PingMessage {
   if (!isRecord(message)) {
@@ -244,5 +313,40 @@ function isUpdateWebsiteInput(value: unknown): value is UpdateWebsiteInput {
     (!('categoryId' in value) ||
       value.categoryId === undefined ||
       isNullableNonEmptyString(value.categoryId))
+  )
+}
+
+function isAddTargetInput(value: unknown): value is AddTargetInput {
+  if (!isRecord(value) || !Array.isArray(value.domains) || !value.domains.every((domain) => typeof domain === 'string')) {
+    return false
+  }
+
+  return (
+    (!('scope' in value) || value.scope === 'hostname' || value.scope === 'registrable-domain' || value.scope === 'service') &&
+    (!('name' in value) || typeof value.name === 'string') &&
+    (!('categoryId' in value) || value.categoryId === null || typeof value.categoryId === 'string') &&
+    (!('source' in value) || value.source === 'manual' || value.source === 'catalogue') &&
+    (!('catalogueId' in value) || typeof value.catalogueId === 'string')
+  )
+}
+
+function isUpdateTargetInput(value: unknown): value is UpdateTargetInput {
+  if (!isRecord(value)) {
+    return false
+  }
+
+  const hasSupportedField = ['name', 'domains', 'scope', 'categoryId', 'source', 'catalogueId']
+    .some((field) => Object.prototype.hasOwnProperty.call(value, field))
+  if (!hasSupportedField) {
+    return false
+  }
+
+  return (
+    (!('name' in value) || typeof value.name === 'string') &&
+    (!('domains' in value) || (Array.isArray(value.domains) && value.domains.every((domain) => typeof domain === 'string'))) &&
+    (!('scope' in value) || value.scope === 'hostname' || value.scope === 'registrable-domain' || value.scope === 'service') &&
+    (!('categoryId' in value) || value.categoryId === null || typeof value.categoryId === 'string') &&
+    (!('source' in value) || value.source === 'manual' || value.source === 'catalogue') &&
+    (!('catalogueId' in value) || typeof value.catalogueId === 'string')
   )
 }

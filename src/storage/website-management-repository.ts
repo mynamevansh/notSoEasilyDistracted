@@ -13,6 +13,7 @@ import {
   type WebsiteManagementData,
   type WebsiteManagementErrorCode,
 } from '../types/website-management.ts'
+import { convertWebsiteManagementDataToTargetManagementData } from '../migrations/website-management-migration.ts'
 
 export const WEBSITE_MANAGEMENT_STORAGE_KEY = 'websiteManagement' as const
 
@@ -519,11 +520,49 @@ export class WebsiteManagementRepository
   private async initializeOnce(): Promise<WebsiteStorageData> {
     const storedValue = await this.readStoredValue()
     if (storedValue !== undefined) {
-      const data = validateWebsiteStorageData(storedValue)
-      if (data.version === 1 && hasLegacyWebsiteRecords(storedValue)) {
-        await this.saveDataInternal(data)
+      if (!isRecord(storedValue)) {
+        throw repositoryError(
+          'invalid-storage-data',
+          'Website storage data must be an object.',
+        )
       }
-      return data
+
+      if (storedValue.version === 2) {
+        return validateTargetManagementData(storedValue)
+      }
+
+      if (storedValue.version === 1) {
+        const validatedV1 = validateWebsiteManagementData(storedValue)
+        let convertedV2: TargetManagementData
+        try {
+          convertedV2 =
+            convertWebsiteManagementDataToTargetManagementData(validatedV1)
+        } catch {
+          throw repositoryError(
+            'invalid-storage-data',
+            'V1 website storage could not be converted to valid V2 target storage.',
+          )
+        }
+
+        const validatedV2 = validateTargetManagementData(convertedV2)
+        const storage = this.getStorageArea()
+        try {
+          await storage.set({
+            [WEBSITE_MANAGEMENT_STORAGE_KEY]: validatedV2,
+          })
+        } catch (error) {
+          throw repositoryError(
+            'storage-write-failure',
+            `Failed to write V2 target-management storage: ${getErrorMessage(error)}`,
+          )
+        }
+        return validatedV2
+      }
+
+      throw repositoryError(
+        'unsupported-schema-version',
+        `Website storage schema version ${String(storedValue.version)} is not supported.`,
+      )
     }
 
     const initialData: WebsiteManagementData = {

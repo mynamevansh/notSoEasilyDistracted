@@ -15,6 +15,7 @@ export interface BlockingTarget {
   readonly isEnabled: boolean
   readonly source: BlockingTargetSource
   readonly catalogueId?: string
+  readonly legacyWebsiteHostname?: string
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -29,6 +30,7 @@ export type BlockingTargetValidationErrorCode =
   | 'invalid-enabled-state'
   | 'invalid-timestamps'
   | 'invalid-catalogue-id'
+  | 'invalid-legacy-website-hostname'
 
 export class BlockingTargetValidationError extends Error {
   readonly code: BlockingTargetValidationErrorCode
@@ -189,6 +191,21 @@ export function validateBlockingTarget(value: unknown): BlockingTarget {
     throw invalid(
       'invalid-catalogue-id',
       'Blocking target catalogueId must be a non-empty, trimmed string when provided.',
+    )
+  }
+
+  if (
+    value.legacyWebsiteHostname !== undefined &&
+    (
+      !isNonEmptyString(value.legacyWebsiteHostname) ||
+      value.scope !== 'registrable-domain' ||
+      value.source !== 'manual' ||
+      value.domains.length !== 1
+    )
+  ) {
+    throw invalid(
+      'invalid-legacy-website-hostname',
+      'Legacy website hostname metadata requires one manual registrable-domain target.',
     )
   }
 

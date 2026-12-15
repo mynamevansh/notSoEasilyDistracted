@@ -78,12 +78,35 @@ export type TargetManagementRequest =
   | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'SET_TARGET_ENABLED'; targetId: string; isEnabled: boolean }
   | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'REMOVE_TARGET'; targetId: string }
   | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'ASSIGN_CATEGORY'; targetId: string; categoryId: string | null }
+  | { type: typeof TARGET_MANAGEMENT_MESSAGE; operation: 'RETRY_BACKGROUND_SYNCHRONIZATION' }
 
 export type TargetManagementOperation = TargetManagementRequest['operation']
 
+export interface MutationSynchronizationStatus {
+  mutationCommitted: true
+  synchronization: 'completed' | 'failed'
+  retry: 'none' | 'synchronize-only'
+  pendingStatePersisted: boolean
+  pending: {
+    policy: boolean
+    tabInventory: boolean
+  }
+}
+
 export type TargetManagementSuccessResponse =
   | { ok: true; type: typeof TARGET_MANAGEMENT_RESPONSE; operation: 'GET_TARGETS'; data: TargetWithCategory[] }
-  | { ok: true; type: typeof TARGET_MANAGEMENT_RESPONSE; operation: Exclude<TargetManagementOperation, 'GET_TARGETS'>; data: TargetWithCategory }
+  | ({
+      ok: true
+      type: typeof TARGET_MANAGEMENT_RESPONSE
+      operation: Exclude<TargetManagementOperation, 'GET_TARGETS' | 'RETRY_BACKGROUND_SYNCHRONIZATION'>
+      data: TargetWithCategory
+    } & Partial<MutationSynchronizationStatus>)
+  | {
+      ok: true
+      type: typeof TARGET_MANAGEMENT_RESPONSE
+      operation: 'RETRY_BACKGROUND_SYNCHRONIZATION'
+      data: Omit<MutationSynchronizationStatus, 'mutationCommitted'> & { mutationCommitted: false }
+    }
 
 export type TargetManagementResponseErrorCode =
   | TargetManagementServiceErrorCode
@@ -121,6 +144,11 @@ export interface AddWebsiteResponse {
   type: typeof WEBSITE_MANAGEMENT_RESPONSE
   operation: 'ADD_WEBSITE'
   data: Website
+  mutationCommitted?: true
+  synchronization?: 'completed' | 'failed'
+  retry?: 'none' | 'synchronize-only'
+  pending?: { policy: boolean; tabInventory: boolean }
+  pendingStatePersisted?: boolean
 }
 
 export interface UpdateWebsiteResponse {
@@ -128,6 +156,11 @@ export interface UpdateWebsiteResponse {
   type: typeof WEBSITE_MANAGEMENT_RESPONSE
   operation: 'UPDATE_WEBSITE'
   data: Website
+  mutationCommitted?: true
+  synchronization?: 'completed' | 'failed'
+  retry?: 'none' | 'synchronize-only'
+  pending?: { policy: boolean; tabInventory: boolean }
+  pendingStatePersisted?: boolean
 }
 
 export interface RemoveWebsiteResponse {
@@ -135,6 +168,11 @@ export interface RemoveWebsiteResponse {
   type: typeof WEBSITE_MANAGEMENT_RESPONSE
   operation: 'REMOVE_WEBSITE'
   data: null
+  mutationCommitted?: true
+  synchronization?: 'completed' | 'failed'
+  retry?: 'none' | 'synchronize-only'
+  pending?: { policy: boolean; tabInventory: boolean }
+  pendingStatePersisted?: boolean
 }
 
 export interface AssignCategoryResponse {
@@ -142,6 +180,11 @@ export interface AssignCategoryResponse {
   type: typeof WEBSITE_MANAGEMENT_RESPONSE
   operation: 'ASSIGN_CATEGORY'
   data: Website
+  mutationCommitted?: true
+  synchronization?: 'completed' | 'failed'
+  retry?: 'none' | 'synchronize-only'
+  pending?: { policy: boolean; tabInventory: boolean }
+  pendingStatePersisted?: boolean
 }
 
 export interface SetWebsiteEnabledResponse {
@@ -149,6 +192,11 @@ export interface SetWebsiteEnabledResponse {
   type: typeof WEBSITE_MANAGEMENT_RESPONSE
   operation: typeof SET_WEBSITE_ENABLED
   data: Website
+  mutationCommitted?: true
+  synchronization?: 'completed' | 'failed'
+  retry?: 'none' | 'synchronize-only'
+  pending?: { policy: boolean; tabInventory: boolean }
+  pendingStatePersisted?: boolean
 }
 
 export type WebsiteManagementSuccessResponse =
@@ -223,6 +271,8 @@ export function isTargetManagementRequest(
       return isNonEmptyString(message.targetId) && typeof message.isEnabled === 'boolean'
     case 'ASSIGN_CATEGORY':
       return isNonEmptyString(message.targetId) && isNullableNonEmptyString(message.categoryId)
+    case 'RETRY_BACKGROUND_SYNCHRONIZATION':
+      return true
     default:
       return false
   }
@@ -317,7 +367,12 @@ function isUpdateWebsiteInput(value: unknown): value is UpdateWebsiteInput {
 }
 
 function isAddTargetInput(value: unknown): value is AddTargetInput {
-  if (!isRecord(value) || !Array.isArray(value.domains) || !value.domains.every((domain) => typeof domain === 'string')) {
+  if (
+    !isRecord(value) ||
+    'legacyWebsiteHostname' in value ||
+    !Array.isArray(value.domains) ||
+    !value.domains.every((domain) => typeof domain === 'string')
+  ) {
     return false
   }
 
@@ -331,7 +386,7 @@ function isAddTargetInput(value: unknown): value is AddTargetInput {
 }
 
 function isUpdateTargetInput(value: unknown): value is UpdateTargetInput {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || 'legacyWebsiteHostname' in value) {
     return false
   }
 

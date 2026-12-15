@@ -50,6 +50,7 @@ describe('convertWebsiteManagementDataToTargetManagementData', () => {
         domains: ['example.com'],
         isEnabled: true,
         source: 'manual',
+        legacyWebsiteHostname: 'www.example.com',
         createdAt: 1_700_000_000_000,
         updatedAt: 1_700_000_000_001,
       }],
@@ -91,6 +92,8 @@ describe('convertWebsiteManagementDataToTargetManagementData', () => {
       .toEqual(['stable-a', 'stable-b'])
     expect(output.targets.map((target) => target.isEnabled))
       .toEqual([true, false])
+    expect(output.targets.map((target) => target.legacyWebsiteHostname))
+      .toEqual(['www.a.example', 'b.example'])
     expect(output.targets.map((target) => [target.createdAt, target.updatedAt]))
       .toEqual([[1, 2], [3, 4]])
   })

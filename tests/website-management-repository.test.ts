@@ -124,6 +124,7 @@ function expectedV2Data(data: WebsiteManagementData): TargetManagementData {
       domains: [website.domain],
       isEnabled: website.isEnabled,
       source: 'manual',
+      legacyWebsiteHostname: website.hostname,
       createdAt: website.createdAt,
       updatedAt: website.updatedAt,
     })),

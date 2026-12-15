@@ -39,6 +39,10 @@ export interface UpdateTargetInput {
   catalogueId?: string
 }
 
+export interface TargetManagementWriteOptions {
+  legacyWebsiteHostname?: string
+}
+
   export type TargetManagementServiceErrorCode =
     | 'target-not-found'
     | 'invalid-target-id'
@@ -53,6 +57,8 @@ export interface UpdateTargetInput {
     | 'duplicate-target'
     | 'allocation-range-exhausted'
     | 'invalid-catalogue-id'
+    | 'legacy-website-incompatible'
+    | 'legacy-website-duplicate'
 
   export class TargetManagementServiceError extends Error {
     readonly code: TargetManagementServiceErrorCode
@@ -68,10 +74,12 @@ export interface UpdateTargetInput {
     getTargets(): Promise<TargetWithCategory[]>
     getTargetById(targetId: string): Promise<TargetWithCategory>
     assignCategory(targetId: string, categoryId: string | null): Promise<TargetWithCategory>
-    addTarget(input: AddTargetInput): Promise<TargetWithCategory>
-  updateTarget(targetId: string, input: UpdateTargetInput): Promise<TargetWithCategory>
-  setTargetEnabled(targetId: string, isEnabled: boolean): Promise<TargetWithCategory>
+    addTarget(input: AddTargetInput, options?: TargetManagementWriteOptions): Promise<TargetWithCategory>
+  updateTarget(targetId: string, input: UpdateTargetInput, options?: TargetManagementWriteOptions): Promise<TargetWithCategory>
+  setTargetEnabled(targetId: string, isEnabled: boolean, options?: TargetManagementWriteOptions): Promise<TargetWithCategory>
   removeTarget(targetId: string): Promise<TargetWithCategory>
+  permanentlyDeleteTarget(targetId: string): Promise<void>
+  reconcileDnrOwnershipRegistry(): Promise<void>
   }
 
   function serviceError(
@@ -85,6 +93,13 @@ export interface UpdateTargetInput {
     return typeof value === 'string' && value.length > 0 && value.trim() === value
   }
 
+  function withoutLegacyWebsiteHostname(target: BlockingTarget): BlockingTarget {
+    const { legacyWebsiteHostname, ...targetWithoutLegacyWebsiteHostname } = target
+    return legacyWebsiteHostname === undefined
+      ? target
+      : targetWithoutLegacyWebsiteHostname
+  }
+
   export class TargetManagementService implements TargetManagementServiceApi {
     private readonly repository: WebsiteManagementRepositoryApi
     private readonly dnrRegistry: DnrOwnershipRegistryRepositoryApi
@@ -92,7 +107,7 @@ export interface UpdateTargetInput {
     private readonly now: () => number
 
     private mutationQueue: Promise<void> = Promise.resolve()
-
+    private dnrReconciliationRequired = false
     constructor(
       repository: WebsiteManagementRepositoryApi,
       dnrRegistry: DnrOwnershipRegistryRepositoryApi,
@@ -106,16 +121,16 @@ export interface UpdateTargetInput {
 
     async getTargets(): Promise<TargetWithCategory[]> {
       await this.waitForMutations()
-      const data = await this.loadV2Data()
+      const data = await this.reconcileDnrRegistryWithCurrentData()
       return data.targets.map((target) => this.joinTargetWithCategory(target, data.categoryAssignments))
     }
 
     async getTargetById(targetId: string): Promise<TargetWithCategory> {
       await this.waitForMutations()
+      const data = await this.reconcileDnrRegistryWithCurrentData()
       if (!isNonEmptyString(targetId)) {
         throw serviceError('invalid-target-id', 'Target ID must be a non-empty string.')
       }
-      const data = await this.loadV2Data()
       const target = data.targets.find((t) => t.id === targetId)
       if (!target) {
         throw serviceError('target-not-found', `Target ${targetId} was not found.`)
@@ -127,25 +142,49 @@ export interface UpdateTargetInput {
       return this.enqueueMutation(() => this.assignCategoryInternal(targetId, categoryId))
     }
 
-    addTarget(input: AddTargetInput): Promise<TargetWithCategory> {
-      return this.enqueueMutation(() => this.addTargetInternal(input))
+    addTarget(
+      input: AddTargetInput,
+      options?: TargetManagementWriteOptions,
+    ): Promise<TargetWithCategory> {
+      return this.enqueueMutation(() => this.addTargetInternal(input, options))
     }
 
-  updateTarget(targetId: string, input: UpdateTargetInput): Promise<TargetWithCategory> {
-    return this.enqueueMutation(() => this.updateTargetInternal(targetId, input))
+  updateTarget(
+    targetId: string,
+    input: UpdateTargetInput,
+    options?: TargetManagementWriteOptions,
+  ): Promise<TargetWithCategory> {
+    return this.enqueueMutation(() => this.updateTargetInternal(targetId, input, options))
   }
 
-  setTargetEnabled(targetId: string, isEnabled: boolean): Promise<TargetWithCategory> {
-    return this.enqueueMutation(() => this.setTargetEnabledInternal(targetId, isEnabled))
+  setTargetEnabled(
+    targetId: string,
+    isEnabled: boolean,
+    options?: TargetManagementWriteOptions,
+  ): Promise<TargetWithCategory> {
+    return this.enqueueMutation(() =>
+      this.setTargetEnabledInternal(targetId, isEnabled, options),
+    )
   }
 
   removeTarget(targetId: string): Promise<TargetWithCategory> {
     return this.enqueueMutation(() => this.setTargetEnabledInternal(targetId, false))
   }
 
+  permanentlyDeleteTarget(targetId: string): Promise<void> {
+    return this.enqueueMutation(() => this.permanentlyDeleteTargetInternal(targetId))
+  }
+
+  async reconcileDnrOwnershipRegistry(): Promise<void> {
+    await this.enqueueMutation(async () => {
+      await this.reconcileDnrRegistryWithCurrentData()
+    })
+  }
+
   private async updateTargetInternal(
     targetId: string,
     input: UpdateTargetInput,
+    options?: TargetManagementWriteOptions,
   ): Promise<TargetWithCategory> {
     if (!isNonEmptyString(targetId)) {
       throw serviceError('invalid-target-id', 'Target ID must be a non-empty string.')
@@ -161,6 +200,9 @@ export interface UpdateTargetInput {
     }
 
     const target = data.targets[targetIndex]
+    if (options?.legacyWebsiteHostname !== undefined) {
+      this.assertLegacyWebsiteTarget(target)
+    }
     const has = (key: keyof UpdateTargetInput) => Object.prototype.hasOwnProperty.call(input, key)
 
     let scope = target.scope
@@ -242,7 +284,7 @@ export interface UpdateTargetInput {
       throw serviceError('invalid-catalogue-id', 'Catalogue ID must be a non-empty string when provided.')
     }
 
-    const updatedTarget: BlockingTarget = {
+    const updatedTargetBase: BlockingTarget = {
       ...target,
       name,
       domains,
@@ -251,6 +293,31 @@ export interface UpdateTargetInput {
       catalogueId,
       updatedAt: this.now(),
     }
+    const invalidatesLegacyWebsite =
+      has('domains') || has('scope') || has('source') || has('catalogueId')
+    const legacyWebsiteHostname = options?.legacyWebsiteHostname ??
+      (invalidatesLegacyWebsite ? undefined : target.legacyWebsiteHostname)
+    if (options?.legacyWebsiteHostname !== undefined) {
+      this.assertLegacyWebsiteMetadata(
+        updatedTargetBase,
+        options.legacyWebsiteHostname,
+      )
+      if (
+        data.targets.some((candidate) =>
+          candidate.id !== targetId &&
+          candidate.legacyWebsiteHostname !== undefined &&
+          candidate.domains[0] === updatedTargetBase.domains[0]
+        )
+      ) {
+        throw serviceError(
+          'legacy-website-duplicate',
+          `A website for ${updatedTargetBase.domains[0]} already exists.`,
+        )
+      }
+    }
+    const updatedTarget = legacyWebsiteHostname === undefined
+      ? withoutLegacyWebsiteHostname(updatedTargetBase)
+      : { ...updatedTargetBase, legacyWebsiteHostname }
     this.assertNoNewEqualSpecificityConflicts(
       updatedTarget,
       data.targets.filter((currentTarget) => currentTarget.id !== targetId && currentTarget.isEnabled),
@@ -263,6 +330,7 @@ export interface UpdateTargetInput {
       index === targetIndex ? updatedTarget : currentTarget
     )
 
+    await this.reconcileDnrRegistryWithCurrentData()
     await this.repository.saveData({
       ...data,
       targets,
@@ -275,6 +343,7 @@ export interface UpdateTargetInput {
   private async setTargetEnabledInternal(
     targetId: string,
     isEnabled: boolean,
+    options?: TargetManagementWriteOptions,
   ): Promise<TargetWithCategory> {
     if (!isNonEmptyString(targetId)) {
       throw serviceError('invalid-target-id', 'Target ID must be a non-empty string.')
@@ -289,13 +358,21 @@ export interface UpdateTargetInput {
       throw serviceError('target-not-found', `Target ${targetId} was not found.`)
     }
 
+    const currentTarget = data.targets[targetIndex]
+    if (options?.legacyWebsiteHostname !== undefined) {
+      this.assertLegacyWebsiteTarget(currentTarget)
+      this.assertLegacyWebsiteMetadata(currentTarget, options.legacyWebsiteHostname)
+      if (currentTarget.isEnabled === isEnabled) {
+        return this.joinTargetWithCategory(currentTarget, data.categoryAssignments)
+      }
+    }
+
     const updatedTarget: BlockingTarget = {
-      ...data.targets[targetIndex],
+      ...currentTarget,
       isEnabled,
       updatedAt: this.now(),
     }
     if (isEnabled) {
-      const currentTarget = data.targets[targetIndex]
       this.assertNoNewEqualSpecificityConflicts(
         updatedTarget,
         data.targets.filter((target) => target.id !== targetId && target.isEnabled),
@@ -303,12 +380,16 @@ export interface UpdateTargetInput {
       )
     }
     const targets = data.targets.map((target, index) => index === targetIndex ? updatedTarget : target)
+    await this.reconcileDnrRegistryWithCurrentData()
     await this.repository.saveData({ ...data, targets })
 
     return this.joinTargetWithCategory(updatedTarget, data.categoryAssignments)
   }
 
-    private async addTargetInternal(input: AddTargetInput): Promise<TargetWithCategory> {
+    private async addTargetInternal(
+      input: AddTargetInput,
+      options?: TargetManagementWriteOptions,
+    ): Promise<TargetWithCategory> {
       if (typeof input !== 'object' || input === null || Array.isArray(input)) {
         throw serviceError('invalid-target', 'Target input must be a non-null object.')
       }
@@ -380,7 +461,22 @@ export interface UpdateTargetInput {
 
       const domainValues = normalizedDomains.map((d) => (scope === 'hostname' || scope === 'service') ? d.hostname : d.domain)
 
-      const targetId = this.generateId()
+      if (
+        options?.legacyWebsiteHostname !== undefined &&
+        data.targets.some((target) => target.domains.includes(domainValues[0]))
+      ) {
+        throw serviceError(
+          'legacy-website-duplicate',
+          `A website for ${domainValues[0]} already exists.`,
+        )
+      }
+
+      let targetId = this.generateId()
+      if (options?.legacyWebsiteHostname !== undefined) {
+        while (data.targets.some((target) => target.id === targetId)) {
+          targetId = this.generateId()
+        }
+      }
       const timestamp = this.now()
 
       const newTarget: BlockingTarget = {
@@ -391,14 +487,21 @@ export interface UpdateTargetInput {
         isEnabled: true,
         source,
         catalogueId: input.catalogueId,
+        ...(options?.legacyWebsiteHostname === undefined
+          ? {}
+          : { legacyWebsiteHostname: options.legacyWebsiteHostname }),
         createdAt: timestamp,
         updatedAt: timestamp,
+      }
+      if (options?.legacyWebsiteHostname !== undefined) {
+        this.assertLegacyWebsiteMetadata(newTarget, options.legacyWebsiteHostname)
       }
       this.assertNoNewEqualSpecificityConflicts(
         newTarget,
         data.targets.filter((existingTarget) => existingTarget.isEnabled),
       )
 
+      await this.reconcileDnrRegistryWithCurrentData()
       const registry = await this.dnrRegistry.load()
       const updatedRegistry = this.reconcileDnrAssignments(
         [...data.targets, newTarget],
@@ -502,6 +605,89 @@ export interface UpdateTargetInput {
       }
     }
 
+    private async permanentlyDeleteTargetInternal(targetId: string): Promise<void> {
+      if (!isNonEmptyString(targetId)) {
+        throw serviceError('invalid-target-id', 'Target ID must be a non-empty string.')
+      }
+
+      const data = await this.loadV2Data()
+      const target = data.targets.find((candidate) => candidate.id === targetId)
+      if (!target) {
+        throw serviceError('target-not-found', `Target ${targetId} was not found.`)
+      }
+      this.assertLegacyWebsiteTarget(target)
+      await this.reconcileDnrRegistryWithCurrentData()
+
+      const updatedData: TargetManagementData = {
+        ...data,
+        targets: data.targets.filter((candidate) => candidate.id !== targetId),
+        categoryAssignments: data.categoryAssignments.filter(
+          (assignment) => assignment.targetId !== targetId,
+        ),
+      }
+
+      try {
+        await this.repository.saveData(updatedData)
+        await this.reconcileDnrRegistryWithCurrentData()
+      } catch (error) {
+        this.dnrReconciliationRequired = true
+        const recoveredData = await this.reconcileDnrRegistryWithCurrentData()
+        if (!recoveredData.targets.some((candidate) => candidate.id === targetId)) {
+          return
+        }
+        throw error
+      }
+    }
+
+    private assertLegacyWebsiteTarget(target: BlockingTarget): void {
+      if (
+        target.scope !== 'registrable-domain' ||
+        target.source !== 'manual' ||
+        target.domains.length !== 1 ||
+        target.legacyWebsiteHostname === undefined
+      ) {
+        throw serviceError(
+          'legacy-website-incompatible',
+          `Target ${target.id} cannot be represented faithfully as a V1 website.`,
+        )
+      }
+      this.assertLegacyWebsiteMetadata(target, target.legacyWebsiteHostname)
+    }
+
+    private assertLegacyWebsiteMetadata(
+      target: BlockingTarget,
+      hostname: string,
+    ): void {
+      const normalized = normalizeDomain(hostname)
+      if (
+        !normalized.valid ||
+        normalized.normalized.hostname !== hostname ||
+        normalized.normalized.domain !== target.domains[0]
+      ) {
+        throw serviceError(
+          'legacy-website-incompatible',
+          `Target ${target.id} has no valid V1 website hostname metadata.`,
+        )
+      }
+    }
+
+    private async reconcileDnrRegistryWithCurrentData(): Promise<TargetManagementData> {
+      const data = await this.loadV2Data()
+      const registry = await this.dnrRegistry.load()
+      const reconciledRegistry = this.reconcileDnrAssignments(data.targets, registry)
+      if (reconciledRegistry !== registry) {
+        await this.dnrRegistry.save(reconciledRegistry)
+      }
+      this.dnrReconciliationRequired = false
+      return data
+    }
+
+    private async reconcileDnrRegistryIfRequired(): Promise<void> {
+      if (this.dnrReconciliationRequired) {
+        await this.reconcileDnrRegistryWithCurrentData()
+      }
+    }
+
     private async assignCategoryInternal(
       targetId: string,
       categoryId: string | null,
@@ -531,6 +717,7 @@ export interface UpdateTargetInput {
         i === assignmentIndex ? { targetId, categoryId } : a
       )
 
+      await this.reconcileDnrRegistryWithCurrentData()
       await this.repository.saveData({
         ...data,
         categoryAssignments: newAssignments,
@@ -540,7 +727,10 @@ export interface UpdateTargetInput {
     }
 
     private enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
-      const result = this.mutationQueue.then(operation)
+      const result = this.mutationQueue.then(async () => {
+        await this.reconcileDnrRegistryIfRequired()
+        return operation()
+      })
       this.mutationQueue = result.then(
         () => undefined,
         () => undefined,

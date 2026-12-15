@@ -422,7 +422,7 @@ describe('TargetManagementService', () => {
         expect.objectContaining({ target: expect.objectContaining({ domains: ['recovered.com'] }) }),
       ]),
     )
-    expect(initialize).toHaveBeenCalledTimes(3)
+    expect(initialize).toHaveBeenCalledTimes(4)
   })
 
   it('returns cloned objects that cannot mutate repository data', async () => {
@@ -1023,7 +1023,7 @@ describe('TargetManagementService', () => {
         { targetId: 'target-a', categoryId: 'default-shopping' },
       ])
       expect(saveData).toHaveBeenCalledTimes(1)
-      expect(dnrLoad).not.toHaveBeenCalled()
+      expect(dnrLoad).toHaveBeenCalledOnce()
       expect(dnrSave).not.toHaveBeenCalled()
       expect(dnrSetup.getStoredData()).toEqual(beforeDnr)
     })
@@ -1647,7 +1647,7 @@ describe('TargetManagementService', () => {
       await service.addTarget({ domains: ['example2.com'] })
       expect(repoSetup.getStoredData().targets).toHaveLength(2)
       expect(dnrSetup.getStoredData().assignments).toHaveLength(4)
-      expect(dnrSave).toHaveBeenCalledTimes(1)
+      expect(dnrSave).toHaveBeenCalledTimes(2)
     })
 
     it('does not save target data when DNR registry loading fails, then recovers', async () => {

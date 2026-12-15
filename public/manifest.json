@@ -11,5 +11,6 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["storage"]
+  "permissions": ["storage", "idle", "webNavigation"],
+  "optional_host_permissions": ["*://*/*"]
 }

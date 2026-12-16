@@ -170,8 +170,14 @@ describe('BackgroundManager', () => {
 
     await expect(manager.initialize()).resolves.toMatchObject({ version: 2 })
 
-    expect(events.indexOf('repository.saveData')).toBeLessThan(events.indexOf('registry.save'))
-    expect(events.indexOf('registry.save')).toBeLessThan(events.indexOf('coordinator.start'))
+    const migrationWriteIndex = events.indexOf('repository.saveData')
+    const registrySaveIndex = events.indexOf('registry.save')
+    const coordinatorStartIndex = events.indexOf('coordinator.start')
+    expect(migrationWriteIndex).toBeGreaterThanOrEqual(0)
+    expect(registrySaveIndex).toBeGreaterThanOrEqual(0)
+    expect(coordinatorStartIndex).toBeGreaterThanOrEqual(0)
+    expect(migrationWriteIndex).toBeLessThan(registrySaveIndex)
+    expect(registrySaveIndex).toBeLessThan(coordinatorStartIndex)
     expect(repository.getStoredData()).toMatchObject({
       version: 2,
       targets: [{
@@ -180,6 +186,42 @@ describe('BackgroundManager', () => {
       }],
     })
     expect(mocks.coordinator.start).toHaveBeenCalledOnce()
+  })
+
+  it('retries coordinator startup without repeating completed migration or registry work', async () => {
+    const events: string[] = []
+    const repository = createRepository(async () => createData(), events)
+    const registry = createRegistryRepository(events)
+    mocks.coordinator.start
+      .mockRejectedValueOnce(new Error('coordinator startup failed'))
+      .mockImplementation(async () => {
+        events.push('coordinator.start')
+      })
+    const manager = new BackgroundManager(
+      repository,
+      registry,
+      createUsageRepository(),
+      mocks.coordinator,
+      createProvider(),
+    )
+
+    await expect(manager.initialize()).rejects.toThrow('coordinator startup failed')
+    expect(repository.getStoredData()).toMatchObject({ version: 2 })
+    expect(repository.saveData).toHaveBeenCalledOnce()
+    expect(registry.save).toHaveBeenCalledOnce()
+
+    await expect(manager.initialize()).resolves.toMatchObject({ version: 2 })
+
+    expect(repository.saveData).toHaveBeenCalledOnce()
+    expect(registry.save).toHaveBeenCalledOnce()
+    expect(mocks.coordinator.start).toHaveBeenCalledTimes(2)
+    expect(repository.getStoredData()).toMatchObject({
+      version: 2,
+      targets: [{
+        id: 'opaque:legacy-website-id',
+        legacyWebsiteHostname: 'www.example.com',
+      }],
+    })
   })
 
   it('shares one initialization promise across concurrent callers', async () => {

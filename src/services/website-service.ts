@@ -1,5 +1,7 @@
 import { normalizeDomain } from '../engines/blocking/index.ts'
-import type { WebsiteManagementRepositoryApi } from '../storage/website-management-repository.ts'
+import type {
+  WebsiteManagementRepositoryApi,
+} from '../storage/website-management-repository.ts'
 import {
   DEFAULT_CATEGORY_DEFINITIONS,
   type Category,
@@ -241,7 +243,14 @@ export class WebsiteService implements WebsiteServiceApi {
   }
 
   private async loadData(): Promise<WebsiteManagementData> {
-    return this.repository.initialize()
+    const data = await this.repository.initialize()
+    if (data.version !== 1) {
+      throw serviceError(
+        'invalid-storage-data',
+        'V1 website operations cannot use V2 target-management storage.',
+      )
+    }
+    return data
   }
 
   private normalizeWebsiteDomain(input: unknown): {

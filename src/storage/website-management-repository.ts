@@ -1,8 +1,14 @@
 import { normalizeDomain } from '../engines/blocking/index.ts'
 import {
+  validateBlockingTarget,
+  type BlockingTarget,
+} from '../types/blocking-target.ts'
+import {
   DEFAULT_CATEGORY_DEFINITIONS,
   createDefaultCategories,
   type Category,
+  type TargetManagementData,
+  type TargetCategoryAssignment,
   type Website,
   type WebsiteManagementData,
   type WebsiteManagementErrorCode,
@@ -117,56 +123,28 @@ function validateCategory(value: unknown, index: number): Category {
   return { id, name, isDefault, createdAt, updatedAt }
 }
 
-export function validateWebsiteManagementData(
-  value: unknown,
-): WebsiteManagementData {
-  if (!isRecord(value)) {
-    throw repositoryError(
-      'invalid-storage-data',
-      'Website-management storage data must be an object.',
-    )
+function validateCategoryCollection(
+  value: readonly unknown[],
+): {
+  categories: Category[]
+  categoryIds: Set<string>
+} {
+  const categories: Category[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      throw repositoryError(
+        'invalid-storage-data',
+        'Category array must not contain sparse entries.',
+      )
+    }
+    categories.push(validateCategory(value[index], index))
   }
 
-  if (value.version !== 1) {
-    throw repositoryError(
-      'unsupported-schema-version',
-      `Website-management schema version ${String(value.version)} is not supported.`,
-    )
-  }
-
-  if (!Array.isArray(value.websites) || !Array.isArray(value.categories)) {
-    throw repositoryError(
-      'invalid-storage-data',
-      'Website-management storage data must contain websites and categories arrays.',
-    )
-  }
-
-  const websites = value.websites.map(validateWebsite)
-  const categories = value.categories.map(validateCategory)
-  const websiteIds = new Set<string>()
-  const websiteDomains = new Set<string>()
   const categoryIds = new Set<string>()
   const categoryNames = new Set<string>()
   const defaultCategoryIds = new Set<string>(
     DEFAULT_CATEGORY_DEFINITIONS.map((definition) => definition.id),
   )
-
-  for (const website of websites) {
-    if (websiteIds.has(website.id)) {
-      throw repositoryError(
-        'invalid-storage-data',
-        `Duplicate website ID: ${website.id}.`,
-      )
-    }
-    if (websiteDomains.has(website.domain)) {
-      throw repositoryError(
-        'invalid-storage-data',
-        `Duplicate website domain: ${website.domain}.`,
-      )
-    }
-    websiteIds.add(website.id)
-    websiteDomains.add(website.domain)
-  }
 
   for (const category of categories) {
     const normalizedName = category.name.toLocaleLowerCase()
@@ -208,6 +186,66 @@ export function validateWebsiteManagementData(
     }
   }
 
+  return { categories, categoryIds }
+}
+
+export function validateWebsiteManagementData(
+  value: unknown,
+): WebsiteManagementData {
+  if (!isRecord(value)) {
+    throw repositoryError(
+      'invalid-storage-data',
+      'Website-management storage data must be an object.',
+    )
+  }
+
+  if (value.version !== 1) {
+    throw repositoryError(
+      'unsupported-schema-version',
+      `Website-management schema version ${String(value.version)} is not supported.`,
+    )
+  }
+
+  if (!Array.isArray(value.websites) || !Array.isArray(value.categories)) {
+    throw repositoryError(
+      'invalid-storage-data',
+      'Website-management storage data must contain websites and categories arrays.',
+    )
+  }
+
+  for (let index = 0; index < value.websites.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value.websites, index)) {
+      throw repositoryError(
+        'invalid-storage-data',
+        'Website array must not contain sparse entries.',
+      )
+    }
+  }
+
+  const websites = value.websites.map(validateWebsite)
+  const categoryValidation = validateCategoryCollection(value.categories)
+  const categories = categoryValidation.categories
+  const websiteIds = new Set<string>()
+  const websiteDomains = new Set<string>()
+  const categoryIds = categoryValidation.categoryIds
+
+  for (const website of websites) {
+    if (websiteIds.has(website.id)) {
+      throw repositoryError(
+        'invalid-storage-data',
+        `Duplicate website ID: ${website.id}.`,
+      )
+    }
+    if (websiteDomains.has(website.domain)) {
+      throw repositoryError(
+        'invalid-storage-data',
+        `Duplicate website domain: ${website.domain}.`,
+      )
+    }
+    websiteIds.add(website.id)
+    websiteDomains.add(website.domain)
+  }
+
   for (const website of websites) {
     if (website.categoryId !== null && !categoryIds.has(website.categoryId)) {
       throw repositoryError(
@@ -224,16 +262,203 @@ export function validateWebsiteManagementData(
   }
 }
 
+export function validateTargetManagementData(
+  value: unknown,
+): TargetManagementData {
+  if (!isRecord(value)) {
+    throw repositoryError(
+      'invalid-storage-data',
+      'Target-management storage data must be an object.',
+    )
+  }
+
+  if (value.version !== 2) {
+    throw repositoryError(
+      'unsupported-schema-version',
+      `Target-management schema version ${String(value.version)} is not supported.`,
+    )
+  }
+
+  if (
+    !Array.isArray(value.targets) ||
+    !Array.isArray(value.categories) ||
+    !Array.isArray(value.categoryAssignments)
+  ) {
+    throw repositoryError(
+      'invalid-storage-data',
+      'Target-management storage data must contain targets, categories and categoryAssignments arrays.',
+    )
+  }
+
+  const targets: BlockingTarget[] = []
+  for (let index = 0; index < value.targets.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value.targets, index)) {
+      throw repositoryError(
+        'invalid-storage-data',
+        'Target-management targets must not contain sparse entries.',
+      )
+    }
+    try {
+      const target = validateBlockingTarget(value.targets[index])
+      targets.push({
+        ...target,
+        domains: [...target.domains],
+      })
+    } catch {
+      throw repositoryError(
+        'invalid-storage-data',
+        `Target at index ${index} is invalid.`,
+      )
+    }
+  }
+
+  for (let index = 0; index < value.categoryAssignments.length; index += 1) {
+    if (
+      !Object.prototype.hasOwnProperty.call(value.categoryAssignments, index)
+    ) {
+      throw repositoryError(
+        'invalid-storage-data',
+        'Target-management categoryAssignments must not contain sparse entries.',
+      )
+    }
+  }
+
+  const categoryValidation = validateCategoryCollection(value.categories)
+  const categories = categoryValidation.categories
+
+  const targetIds = new Set<string>()
+  for (const target of targets) {
+    if (targetIds.has(target.id)) {
+      throw repositoryError(
+        'invalid-storage-data',
+        `Duplicate target ID: ${target.id}.`,
+      )
+    }
+    targetIds.add(target.id)
+  }
+
+  const categoryIds = categoryValidation.categoryIds
+
+  const assignmentTargetIds = new Set<string>()
+  const categoryAssignments: TargetCategoryAssignment[] =
+    value.categoryAssignments.map((assignment, index) => {
+      if (
+        !isRecord(assignment) ||
+        Object.keys(assignment).length !== 2 ||
+        !Object.prototype.hasOwnProperty.call(assignment, 'targetId') ||
+        !Object.prototype.hasOwnProperty.call(assignment, 'categoryId')
+      ) {
+        throw repositoryError(
+          'invalid-storage-data',
+          `Category assignment at index ${index} is malformed.`,
+        )
+      }
+      if (!isNonEmptyString(assignment.targetId)) {
+        throw repositoryError(
+          'invalid-storage-data',
+          `Category assignment at index ${index} has an invalid targetId.`,
+        )
+      }
+      if (
+        assignment.categoryId !== null &&
+        !isNonEmptyString(assignment.categoryId)
+      ) {
+        throw repositoryError(
+          'invalid-storage-data',
+          `Category assignment at index ${index} has an invalid categoryId.`,
+        )
+      }
+      if (assignmentTargetIds.has(assignment.targetId)) {
+        throw repositoryError(
+          'invalid-storage-data',
+          `Duplicate target category assignment: ${assignment.targetId}.`,
+        )
+      }
+      if (!targetIds.has(assignment.targetId)) {
+        throw repositoryError(
+          'invalid-storage-data',
+          `Category assignment references unknown target ${assignment.targetId}.`,
+        )
+      }
+      if (
+        assignment.categoryId !== null &&
+        !categoryIds.has(assignment.categoryId)
+      ) {
+        throw repositoryError(
+          'invalid-storage-data',
+          `Category assignment references unknown category ${assignment.categoryId}.`,
+        )
+      }
+
+      assignmentTargetIds.add(assignment.targetId)
+      return {
+        targetId: assignment.targetId,
+        categoryId: assignment.categoryId,
+      }
+    })
+
+  for (const targetId of targetIds) {
+    if (!assignmentTargetIds.has(targetId)) {
+      throw repositoryError(
+        'invalid-storage-data',
+        `Target ${targetId} is missing a category assignment.`,
+      )
+    }
+  }
+  for (const assignmentTargetId of assignmentTargetIds) {
+    if (!targetIds.has(assignmentTargetId)) {
+      throw repositoryError(
+        'invalid-storage-data',
+        `Category assignment references unknown target ${assignmentTargetId}.`,
+      )
+    }
+  }
+
+  return {
+    version: 2,
+    targets,
+    categories,
+    categoryAssignments,
+  }
+}
+
+export type WebsiteStorageData =
+  | WebsiteManagementData
+  | TargetManagementData
+
+export function validateWebsiteStorageData(
+  value: unknown,
+): WebsiteStorageData {
+  if (!isRecord(value)) {
+    throw repositoryError(
+      'invalid-storage-data',
+      'Website storage data must be an object.',
+    )
+  }
+
+  if (value.version === 1) {
+    return validateWebsiteManagementData(value)
+  }
+  if (value.version === 2) {
+    return validateTargetManagementData(value)
+  }
+
+  throw repositoryError(
+    'unsupported-schema-version',
+    `Website storage schema version ${String(value.version)} is not supported.`,
+  )
+}
+
 export interface WebsiteManagementRepositoryApi {
-  initialize(): Promise<WebsiteManagementData>
-  getData(): Promise<WebsiteManagementData>
-  saveData(data: WebsiteManagementData): Promise<void>
+  initialize(): Promise<WebsiteStorageData>
+  getData(): Promise<WebsiteStorageData>
+  saveData(data: WebsiteStorageData): Promise<void>
 }
 
 export class WebsiteManagementRepository
   implements WebsiteManagementRepositoryApi
 {
-  private initializationPromise: Promise<WebsiteManagementData> | undefined
+  private initializationPromise: Promise<WebsiteStorageData> | undefined
 
   // This queue serializes repository operations on this instance only, not separate instances.
   private operationQueue: Promise<void> = Promise.resolve()
@@ -276,7 +501,7 @@ export class WebsiteManagementRepository
   }
 
   // This lock coordinates calls on this instance only, not separate contexts or instances.
-  initialize(): Promise<WebsiteManagementData> {
+  initialize(): Promise<WebsiteStorageData> {
     if (this.initializationPromise) {
       return this.initializationPromise
     }
@@ -300,11 +525,11 @@ export class WebsiteManagementRepository
     return initializationPromise
   }
 
-  private async initializeOnce(): Promise<WebsiteManagementData> {
+  private async initializeOnce(): Promise<WebsiteStorageData> {
     const storedValue = await this.readStoredValue()
     if (storedValue !== undefined) {
-      const data = validateWebsiteManagementData(storedValue)
-      if (hasLegacyWebsiteRecords(storedValue)) {
+      const data = validateWebsiteStorageData(storedValue)
+      if (data.version === 1 && hasLegacyWebsiteRecords(storedValue)) {
         await this.saveDataInternal(data)
       }
       return data
@@ -319,7 +544,7 @@ export class WebsiteManagementRepository
     return initialData
   }
 
-  async getData(): Promise<WebsiteManagementData> {
+  async getData(): Promise<WebsiteStorageData> {
     return this.enqueueOperation(async () => {
       const storedValue = await this.readStoredValue()
       if (storedValue === undefined) {
@@ -329,20 +554,31 @@ export class WebsiteManagementRepository
         )
       }
 
-      const data = validateWebsiteManagementData(storedValue)
-      if (hasLegacyWebsiteRecords(storedValue)) {
+      const data = validateWebsiteStorageData(storedValue)
+      if (data.version === 1 && hasLegacyWebsiteRecords(storedValue)) {
         await this.saveDataInternal(data)
       }
       return data
     })
   }
 
-  async saveData(data: WebsiteManagementData): Promise<void> {
+  async saveData(data: WebsiteStorageData): Promise<void> {
     return this.enqueueOperation(() => this.saveDataInternal(data))
   }
 
-  private async saveDataInternal(data: WebsiteManagementData): Promise<void> {
-    const validatedData = validateWebsiteManagementData(data)
+  private async saveDataInternal(data: WebsiteStorageData): Promise<void> {
+    const validatedData = validateWebsiteStorageData(data)
+    const storedValue = await this.readStoredValue()
+    if (storedValue !== undefined) {
+      const currentData = validateWebsiteStorageData(storedValue)
+      if (currentData.version === 2 && validatedData.version === 1) {
+        throw repositoryError(
+          'unsupported-schema-version',
+          'V1 website-management data cannot overwrite V2 target-management storage.',
+        )
+      }
+    }
+
     const storage = this.getStorageArea()
     try {
       await storage.set({

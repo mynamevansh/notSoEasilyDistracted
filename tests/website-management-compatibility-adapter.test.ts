@@ -142,6 +142,46 @@ describe('WebsiteManagementCompatibilityAdapter', () => {
     expect(setup.getStoredData().targets[0].updatedAt).toBe(storedAfterDisable.updatedAt)
   })
 
+  it('validates runtime inputs and preserves omitted, null, and valid category semantics', async () => {
+    const setup = createSetup()
+
+    await expect(setup.adapter.addWebsite(null as never))
+      .rejects.toMatchObject({ code: 'invalid-website' })
+    await expect(setup.adapter.updateWebsite('website-1', null as never))
+      .rejects.toMatchObject({ code: 'invalid-website' })
+
+    const withoutCategory = await setup.adapter.addWebsite({
+      domain: 'example.com',
+      categoryId: null,
+    })
+    expect(withoutCategory.categoryId).toBeNull()
+
+    const unchangedCategory = await setup.adapter.updateWebsite(withoutCategory.id, {})
+    expect(unchangedCategory.categoryId).toBeNull()
+
+    const assignedCategory = await setup.adapter.updateWebsite(withoutCategory.id, {
+      categoryId: 'default-gaming',
+    })
+    expect(assignedCategory.categoryId).toBe('default-gaming')
+
+    const clearedCategory = await setup.adapter.updateWebsite(withoutCategory.id, {
+      categoryId: null,
+    })
+    expect(clearedCategory.categoryId).toBeNull()
+  })
+
+  it('maps invalid and missing category errors to the established V1 codes', async () => {
+    const setup = createSetup()
+    const website = await setup.adapter.addWebsite({ domain: 'example.com' })
+
+    await expect(setup.adapter.updateWebsite(website.id, {
+      categoryId: 42 as never,
+    })).rejects.toMatchObject({ code: 'invalid-category' })
+    await expect(setup.adapter.updateWebsite(website.id, {
+      categoryId: 'missing-category',
+    })).rejects.toMatchObject({ code: 'category-not-found' })
+  })
+
   it('rejects V2-native and legacy targets without hostname metadata', async () => {
     const nativeSetup = createSetup()
     const native = await nativeSetup.service.addTarget({
@@ -220,6 +260,28 @@ describe('WebsiteManagementCompatibilityAdapter', () => {
     expect(setup.getStoredData().targets[0].legacyWebsiteHostname).toBeUndefined()
     await expect(setup.adapter.getWebsiteById(website.id))
       .rejects.toMatchObject({ code: 'unsupported-message' })
+  })
+
+  it('does not restore stale V1 hostname metadata after a concurrent target identity change', async () => {
+    const setup = createSetup()
+    const website = await setup.adapter.addWebsite({ domain: 'www.example.com' })
+    const getCurrentTarget = setup.service.getTargetById.bind(setup.service)
+    const getTargetById = vi.spyOn(setup.service, 'getTargetById')
+    getTargetById.mockImplementationOnce(async (targetId) => {
+      const staleResult = await getCurrentTarget(targetId)
+      await setup.service.updateTarget(targetId, { domains: ['other.example'] })
+      return staleResult
+    })
+
+    await expect(setup.adapter.updateWebsite(website.id, {
+      categoryId: 'default-gaming',
+    })).rejects.toMatchObject({ code: 'unsupported-message' })
+
+    const updatedTarget = setup.getStoredData().targets[0]
+    expect(updatedTarget.domains).toEqual(['other.example'])
+    expect(updatedTarget.legacyWebsiteHostname).toBeUndefined()
+    expect(setup.getStoredData().categoryAssignments[0].categoryId)
+      .toBe('default-other')
   })
 
   it('permanently deletes V1 websites and retires, rather than drops, DNR ownership', async () => {

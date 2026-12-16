@@ -41,6 +41,10 @@ function compatibilityError(
   return new WebsiteManagementCompatibilityError(code, message)
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 export class WebsiteManagementCompatibilityAdapter
   implements WebsiteManagementCompatibilityAdapterApi
 {
@@ -63,6 +67,9 @@ export class WebsiteManagementCompatibilityAdapter
   }
 
   async addWebsite(input: { domain: string; categoryId?: string | null }): Promise<Website> {
+    if (!isRecord(input)) {
+      throw compatibilityError('invalid-website', 'Website input must be a non-null object.')
+    }
     const normalized = this.normalizeWebsiteDomain(input?.domain)
     const { target, categoryId } = await this.callV2(() => this.service.addTarget(
       {
@@ -83,6 +90,9 @@ export class WebsiteManagementCompatibilityAdapter
     websiteId: string,
     updates: { domain?: string; categoryId?: string | null },
   ): Promise<Website> {
+    if (!isRecord(updates)) {
+      throw compatibilityError('invalid-website', 'Website updates must be a non-null object.')
+    }
     const current = await this.getCompatibleTarget(websiteId)
     const normalized = updates.domain === undefined
       ? undefined

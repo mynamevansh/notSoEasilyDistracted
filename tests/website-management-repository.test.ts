@@ -4,6 +4,7 @@ import {
   type WebsiteManagementRepositoryApi,
   type WebsiteStorageData,
   validateTargetManagementData,
+  validateWebsiteManagementData,
 } from '../src/storage/website-management-repository.ts'
 import {
   createDefaultCategories,
@@ -201,6 +202,42 @@ describe('WebsiteManagementRepository', () => {
       [STORAGE_KEY]: updated,
     })
   })
+
+  it('rejects sparse V1 website arrays with invalid-storage-data', () => {
+    const sparseData = {
+      ...validData(),
+      websites: new Array(1),
+    }
+
+    expect(() => validateWebsiteManagementData(sparseData))
+      .toThrowError(expect.objectContaining({ code: 'invalid-storage-data' }))
+  })
+
+  it('rejects sparse V1 website arrays on save without writing to storage', async () => {
+    const sparseData = {
+      ...validData(),
+      websites: new Array(1),
+    }
+
+    await expect(repository.saveData(sparseData))
+      .rejects.toMatchObject({ code: 'invalid-storage-data' })
+    expect(storage.set).not.toHaveBeenCalled()
+  })
+
+  it.each(['getData', 'initialize'] as const)(
+    'rejects sparse V1 website arrays through %s',
+    async (operation) => {
+      storage.setStoredValue({
+        ...validData(),
+        websites: new Array(1),
+      })
+
+      await expect(repository[operation]()).rejects.toMatchObject({
+        code: 'invalid-storage-data',
+      })
+      expect(storage.set).not.toHaveBeenCalled()
+    },
+  )
 
   describe('validateTargetManagementData', () => {
     it('accepts valid empty v2 data', () => {
@@ -706,7 +743,7 @@ describe('WebsiteManagementRepository', () => {
 
     expect(results).toEqual([data, data, data])
     expect(storage.set).toHaveBeenCalledOnce()
-    expect(storage.get).toHaveBeenCalledTimes(3)
+    expect(storage.get).toHaveBeenCalledTimes(4)
   })
 
   it.each([true, false])('preserves an existing isEnabled value: %s', async (isEnabled) => {
@@ -724,6 +761,71 @@ describe('WebsiteManagementRepository', () => {
     await repository.saveData(data)
     await expect(repository.getData()).resolves.toEqual(data)
     expect(storage.set).toHaveBeenCalledWith({ [STORAGE_KEY]: data })
+  })
+
+  it('allows V1 saves while existing storage is V1', async () => {
+    await repository.initialize()
+    const updatedData = cloneData()
+    updatedData.websites[0].isEnabled = false
+
+    await expect(repository.saveData(updatedData)).resolves.toBeUndefined()
+    await expect(repository.getData()).resolves.toEqual(updatedData)
+    expect(storage.set).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not allow a V1 save to overwrite existing V2 storage', async () => {
+    const existingData = validTargetData()
+    storage.setStoredValue(existingData)
+
+    await expect(repository.saveData(validData())).rejects.toMatchObject({
+      code: 'unsupported-schema-version',
+    })
+
+    await expect(repository.getData()).resolves.toEqual(existingData)
+    expect(storage.set).not.toHaveBeenCalled()
+  })
+
+  it('allows valid V2 saves over existing V2 storage', async () => {
+    const initialData = validTargetData()
+    const updatedData = {
+      ...initialData,
+      targets: [{
+        id: 'target-1',
+        name: 'example.com',
+        scope: 'registrable-domain' as const,
+        domains: ['example.com'],
+        isEnabled: true,
+        source: 'manual' as const,
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+      }],
+      categoryAssignments: [{ targetId: 'target-1', categoryId: null }],
+    }
+    storage.setStoredValue(initialData)
+
+    await expect(repository.saveData(updatedData)).resolves.toBeUndefined()
+    await expect(repository.getData()).resolves.toEqual(updatedData)
+  })
+
+  it('does not overwrite invalid existing storage', async () => {
+    const invalidData = { version: 3 }
+    storage.setStoredValue(invalidData)
+
+    await expect(repository.saveData(validData())).rejects.toMatchObject({
+      code: 'unsupported-schema-version',
+    })
+
+    expect(storage.set).not.toHaveBeenCalled()
+  })
+
+  it('does not write when existing storage cannot be read', async () => {
+    storage.setReadError(new Error('read failed'))
+
+    await expect(repository.saveData(validData())).rejects.toMatchObject({
+      code: 'storage-read-failure',
+    })
+
+    expect(storage.set).not.toHaveBeenCalled()
   })
 
   it('rejects duplicate canonical website domains', async () => {

@@ -213,6 +213,15 @@ export function validateWebsiteManagementData(
     )
   }
 
+  for (let index = 0; index < value.websites.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value.websites, index)) {
+      throw repositoryError(
+        'invalid-storage-data',
+        'Website array must not contain sparse entries.',
+      )
+    }
+  }
+
   const websites = value.websites.map(validateWebsite)
   const categoryValidation = validateCategoryCollection(value.categories)
   const categories = categoryValidation.categories
@@ -559,6 +568,17 @@ export class WebsiteManagementRepository
 
   private async saveDataInternal(data: WebsiteStorageData): Promise<void> {
     const validatedData = validateWebsiteStorageData(data)
+    const storedValue = await this.readStoredValue()
+    if (storedValue !== undefined) {
+      const currentData = validateWebsiteStorageData(storedValue)
+      if (currentData.version === 2 && validatedData.version === 1) {
+        throw repositoryError(
+          'unsupported-schema-version',
+          'V1 website-management data cannot overwrite V2 target-management storage.',
+        )
+      }
+    }
+
     const storage = this.getStorageArea()
     try {
       await storage.set({
